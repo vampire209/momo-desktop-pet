@@ -8,7 +8,22 @@
 (function () {
   'use strict';
 
-  const SPRITE_URL = '../assets/sprites/momo_chibi.png';
+  const SPRITE_VARIANTS = {
+    idle: '../assets/sprites/momo_chibi.png',
+    happy: '../assets/sprites/momo_happy.png',
+    sleep: '../assets/sprites/momo_sleep.png',
+    pout: '../assets/sprites/momo_pout.png'
+  };
+  const EXPRESSION_TO_VARIANT = {
+    idle: 'idle',
+    happy: 'happy',
+    blush: 'happy',
+    starry: 'happy',
+    surprised: 'idle',
+    sleep: 'sleep',
+    pout: 'pout'
+  };
+  const SPRITE_URL = SPRITE_VARIANTS.idle;
   const EXPRESSIONS = ['idle', 'happy', 'blush', 'surprised', 'sleep', 'starry', 'pout'];
   const SIZE_FACTORS = { small: 0.82, medium: 0.93, large: 1.015 };
 
@@ -43,6 +58,8 @@
       this.actionUntil = 0;
       this.landUntil = 0;
       this.lastLook = { x: 0, y: 0 };
+      this.loadedVariants = {};
+      this.currentVariant = 'idle';
 
       const Spring = (window.PetMath && window.PetMath.Spring);
       const makeSpring = (value, stiffness, damping) => Spring
@@ -74,7 +91,9 @@
             reject(new Error('Momo sprite is empty'));
             return;
           }
+          this.loadedVariants.idle = src;
           this.host.classList.add('sprite-ready');
+          this.preloadVariants();
           resolve();
         };
         const fail = () => reject(new Error('Momo sprite failed to load'));
@@ -120,11 +139,38 @@
       if (character === 'momo') this.character = 'momo';
     }
 
+    preloadVariants() {
+      for (const [key, rel] of Object.entries(SPRITE_VARIANTS)) {
+        if (key === 'idle' || this.loadedVariants[key]) continue;
+        const href = new URL(rel, document.baseURI).href;
+        const pre = new Image();
+        pre.onload = () => {
+          if (this.destroyed || !pre.naturalWidth) return;
+          this.loadedVariants[key] = href;
+          this.applyVariantForExpression();
+        };
+        pre.onerror = () => {};
+        pre.src = href;
+      }
+    }
+
+    applyVariantForExpression() {
+      if (!this.image) return;
+      const desired = EXPRESSION_TO_VARIANT[this.expression] || 'idle';
+      const nextKey = this.loadedVariants[desired] ? desired : 'idle';
+      const nextSrc = this.loadedVariants[nextKey];
+      if (nextSrc && this.currentVariant !== nextKey) {
+        this.currentVariant = nextKey;
+        this.image.src = nextSrc;
+      }
+    }
+
     setExpression(expression, options) {
       const opts = options || {};
       const next = EXPRESSIONS.includes(expression) ? expression : 'idle';
       this.expression = next;
       this.host.dataset.expression = next;
+      this.applyVariantForExpression();
       if (this.expressionTimer) {
         clearTimeout(this.expressionTimer);
         this.expressionTimer = null;
@@ -290,7 +336,9 @@
         width: this.image ? this.image.naturalWidth : 0,
         height: this.image ? this.image.naturalHeight : 0,
         scale: this.scale,
-        expression: this.expression
+        expression: this.expression,
+        variant: this.currentVariant,
+        variants: Object.keys(this.loadedVariants)
       };
     }
 

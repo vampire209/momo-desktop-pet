@@ -250,13 +250,14 @@
           if (this.sound) this.sound.chime(2);
         }
         this.rpsStreak.textContent = String(this.streak);
-        const streakBonus = this.streak > 0 && this.streak % 3 === 0 ? 2 : 0;
+        const hitStreakBonus = result === 'win' && this.streak > 0 && this.streak % 3 === 0;
+        const streakBonus = hitStreakBonus ? 2 : 0;
         const petName = this.characterLabel();
         const responseText = response.text.replace(/桃桃/g, petName);
         this.rpsResult.textContent = `你出${Games.RPS_LABELS[playerChoice]}，${petName}出${Games.RPS_LABELS[petChoice]} · ${result === 'win' ? '你赢啦！' : result === 'lose' ? `${petName}赢了～` : '平局！'} ${responseText}`;
         this.onExpression(response.expression, 1800);
         this.onAffection(response.reward + streakBonus, result === 'win' ? 3 : 1);
-        if (this.streak >= 3) {
+        if (hitStreakBonus) {
           this.rpsResult.textContent += ' 三连胜奖励抱抱+2！';
         }
         this.rpsBusy = false;

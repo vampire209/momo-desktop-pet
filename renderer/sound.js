@@ -14,6 +14,7 @@
       this.master = null;
       this.compressor = null;
       this.noiseBuffer = null;
+      this.lastClickAt = 0;
       this.pentatonic = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51, 1567.98, 1760.0];
     }
 
@@ -124,6 +125,9 @@
     }
 
     click() {
+      const now = performance.now();
+      if (now - this.lastClickAt < 55) return;
+      this.lastClickAt = now;
       this.note(1180, { type: 'triangle', duration: 0.06, volume: 0.1 });
       this.note(1560, { type: 'sine', duration: 0.08, volume: 0.06, delay: 0.027 });
     }

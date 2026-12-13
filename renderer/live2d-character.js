@@ -1,10 +1,9 @@
 /*
- * Live2D Cubism 4 character renderer for Momo & Yuki.
+ * Live2D Cubism 4/5 character renderer for Yuki (Rice) & Mao.
  *
  * Primary renderer: PixiJS 6 + pixi-live2d-display Cubism 4 bundle.
- * Both official offline models are preloaded so character switching is instant.
- * If WebGL, PixiJS, the Cubism runtime or either model fails, `create()` rejects
- * and app.js cleanly continues with the hand-authored SVG fallback.
+ * Models load lazily per character so starting on Momo avoids WebGL completely,
+ * and a broken/missing model only affects that character instead of breaking all.
  */
 (function () {
   'use strict';
@@ -62,11 +61,8 @@
     pout: {}
   };
 
-  // Rice has no .exp3 expression files; we drive her expressive eye, head and
-  // magical-girl aura parameters directly, then layer fitting motions on top.
-  // Rice's TapBody motions carry an elaborate magic-circle performance. Reset
-  // every effect parameter after the motion has evaluated so the pet stays a
-  // clean desktop companion instead of a clipped VFX demo.
+  // Reset Rice's magic-circle VFX parameters after motions evaluate so the pet
+  // stays a crisp, unclipped desktop companion.
   const RICE_EFFECT_DEFAULTS = {
     ParamMagicAOn: 0,
     ParamMagicALight: 0,
@@ -96,10 +92,9 @@
     ParamFlameY: 0
   };
 
-  // Rice has no .exp3 expression files; eye shapes are gently parameterised
-  // while her bundled TapBody/Idle motions supply the body language.
+  // Leave idle empty so Rice's native EyeBlink group handles natural blinking.
   const RICE_OVERRIDES = {
-    idle: { ParamEyeLOpen: 1, ParamEyeROpen: 1 },
+    idle: {},
     happy: { ParamEyeLOpen: 0.56, ParamEyeROpen: 0.56 },
     blush: { ParamEyeLOpen: 0.78, ParamEyeROpen: 0.78 },
     surprised: { ParamEyeLOpen: 1, ParamEyeROpen: 1, ParamEyeBallY: 0.42 },
@@ -111,7 +106,9 @@
   const SIZE_FACTORS = { small: 0.86, medium: 1, large: 1.08 };
 
   function clamp(value, min, max) {
-    return Math.min(max, Math.max(min, Number(value) || 0));
+    const n = Number(value);
+    if (!Number.isFinite(n)) return min;
+    return Math.min(max, Math.max(min, n));
   }
 
   function expressionClass(expression) {
@@ -138,16 +135,45 @@
     }
   }
 
-  function withTimeout(promise, ms, message) {
+  function destroyModelSafe(model) {
+    if (!model) return;
+    try {
+      model.autoUpdate = false;
+    } catch (_error) {}
+    try {
+      if (model.parent) model.parent.removeChild(model);
+    } catch (_error) {}
+    try {
+      model.destroy({ children: true, texture: true, baseTexture: true });
+    } catch (_error) {
+      try {
+        model.destroy();
+      } catch (_err) {}
+    }
+  }
+
+  function withTimeout(promise, ms, message, onLateResolve) {
+    let settled = false;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(message || 'Live2D load timed out')), ms);
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error(message || 'Live2D load timed out'));
+      }, ms);
       promise.then(
         (value) => {
           clearTimeout(timer);
+          if (settled) {
+            if (typeof onLateResolve === 'function') onLateResolve(value);
+            return;
+          }
+          settled = true;
           resolve(value);
         },
         (error) => {
           clearTimeout(timer);
+          if (settled) return;
+          settled = true;
           reject(error);
         }
       );
@@ -167,12 +193,14 @@
       this.expression = 'idle';
       this.pose = 'idle';
       this.facing = 1;
-      this.active = true;
+      this.active = opts.active !== false;
       this.dragVelocity = 0;
       this.destroyed = false;
       this.ready = false;
       this.failed = false;
       this.models = {};
+      this.loadingPromises = {};
+      this.failedModels = {};
       this.layouts = {};
       this.baseFit = {};
       this.parameterOverrides = {};
@@ -188,9 +216,9 @@
       this.time = 0;
       this.action = null;
       this.actionUntil = 0;
+      this._landUntil = 0;
       this.vibe = false;
-      this.accessoryFollow = null;
-      this.headMotion = { x: 0, y: 0, z: 0 };
+      this.resolution = Math.min(window.devicePixelRatio || 1, 2);
       this.width = Math.max(280, Math.round(opts.width || host.clientWidth || 380));
       this.height = Math.max(260, Math.round(opts.height || host.clientHeight || 322));
       this.springs = this.createSprings();
@@ -208,10 +236,10 @@
       const Spring = (window.PetMath && window.PetMath.Spring);
       if (!Spring) {
         return {
-          tilt: { value: 0, velocity: 0, target: 0, update() {} },
-          bob: { value: 0, velocity: 0, target: 0, update() {} },
-          squash: { value: 0, velocity: 0, target: 0, update() {} },
-          pat: { value: 0, velocity: 0, target: 0, update() {} }
+          tilt: { value: 0, velocity: 0, target: 0, setTarget() {}, update() {}, kick() {} },
+          bob: { value: 0, velocity: 0, target: 0, setTarget() {}, update() {}, kick() {} },
+          squash: { value: 0, velocity: 0, target: 0, setTarget() {}, update() {}, kick() {} },
+          pat: { value: 0, velocity: 0, target: 0, setTarget() {}, update() {}, kick() {} }
         };
       }
       return {
@@ -249,7 +277,7 @@
         this.Live2DModel.registerTicker(this.PIXI.Ticker);
       }
 
-      const resolution = Math.min(window.devicePixelRatio || 1, 2);
+      this.resolution = Math.min(window.devicePixelRatio || 1, 2);
       try {
         this.app = new this.PIXI.Application({
           view: this.canvas,
@@ -258,8 +286,8 @@
           backgroundAlpha: 0,
           antialias: true,
           autoDensity: true,
-          resolution,
-          powerPreference: 'high-performance',
+          resolution: this.resolution,
+          powerPreference: 'default',
           clearBeforeRender: true
         });
         this.app.stage.eventMode = 'none';
@@ -267,42 +295,21 @@
           this.app.renderer.background.alpha = 0;
         }
 
-        const baseUrl = document.baseURI;
-        const entries = Object.entries(MODEL_DEFS);
-        const loaded = await Promise.all(entries.map(async ([id, def]) => {
-          const url = new URL(def.url, baseUrl).href;
-          const model = await withTimeout(
-            this.Live2DModel.from(url, {
-              autoInteract: false,
-              autoUpdate: true,
-              idleMotionGroup: 'Idle'
-            }),
-            16000,
-            `Timed out loading ${def.name}`
-          );
-          model.interactive = false;
-          model.visible = false;
-          model.anchor.set(0.5, 0.96);
-          model.internalModel.on('beforeModelUpdate', () => {
-            if (this.activeModel === model && !this.destroyed) this.applyParameterOverrides();
-          });
-          this.app.stage.addChild(model);
-          return [id, model];
-        }));
-
-        for (const [id, model] of loaded) {
-          this.models[id] = model;
-          this.measureModel(id, model);
-        }
-        if (!this.models[this.character]) throw new Error('The requested Live2D model is unavailable');
         const priority = this.PIXI.UPDATE_PRIORITY ? this.PIXI.UPDATE_PRIORITY.NORMAL : undefined;
         this.app.ticker.add(() => this.tick(), null, priority);
+
+        // Load only the requested character first so startup is fast and isolated.
+        await this.ensureModel(this.character);
+        if (this.destroyed) return this;
+
         this.ready = true;
         this.switchTo(this.character, { force: true });
         this.host.classList.add('live2d-ready');
         if (this.loadingElement) this.loadingElement.hidden = true;
+        if (!this.active) this.setActive(false);
+
         this.idleTimer = setInterval(() => {
-          if (!this.destroyed && this.activeModel && performance.now() - this.lastMotionAt > 6500) {
+          if (!this.destroyed && this.active && this.activeModel && performance.now() - this.lastMotionAt > 6500) {
             this.triggerMotion('Idle', true);
           }
         }, 7500);
@@ -311,6 +318,59 @@
         this.destroy();
         throw error;
       }
+    }
+
+    async ensureModel(id) {
+      if (!MODEL_DEFS[id]) throw new Error(`Unknown Live2D character: ${id}`);
+      if (this.destroyed || !this.app) throw new Error('Live2D renderer is destroyed');
+      if (this.models[id]) return this.models[id];
+      if (this.loadingPromises[id]) return this.loadingPromises[id];
+
+      const def = MODEL_DEFS[id];
+      const url = new URL(def.url, document.baseURI).href;
+      if (this.loadingElement && this.active) this.loadingElement.hidden = false;
+
+      const promise = (async () => {
+        try {
+          const model = await withTimeout(
+            this.Live2DModel.from(url, {
+              autoInteract: false,
+              autoUpdate: false,
+              idleMotionGroup: 'Idle'
+            }),
+            16000,
+            `Timed out loading ${def.name}`,
+            (lateModel) => destroyModelSafe(lateModel)
+          );
+          if (this.destroyed || !this.app) {
+            destroyModelSafe(model);
+            throw new Error('Live2D renderer destroyed during model load');
+          }
+          model.interactive = false;
+          model.visible = false;
+          model.autoUpdate = false;
+          model.anchor.set(0.5, 0.96);
+          model.internalModel.on('beforeModelUpdate', () => {
+            if (this.activeModel === model && !this.destroyed) this.applyParameterOverrides();
+          });
+          this.app.stage.addChild(model);
+          this.models[id] = model;
+          delete this.failedModels[id];
+          this.measureModel(id, model);
+          return model;
+        } catch (error) {
+          this.failedModels[id] = error && error.message ? error.message : String(error);
+          throw error;
+        } finally {
+          delete this.loadingPromises[id];
+          if (this.loadingElement && !Object.keys(this.loadingPromises).length) {
+            this.loadingElement.hidden = true;
+          }
+        }
+      })();
+
+      this.loadingPromises[id] = promise;
+      return promise;
     }
 
     measureModel(id, model) {
@@ -356,14 +416,21 @@
       model.position.set(baseX, baseY);
     }
 
-    resize() {
+    resize(forceResolution) {
       if (this.destroyed || !this.app) return;
       const width = this.host.clientWidth || this.width;
       const height = this.host.clientHeight || this.height;
+      const nextRes = Math.min(window.devicePixelRatio || 1, 2);
       if (!width || !height) return;
-      if (width === this.width && height === this.height) return;
+      const sizeChanged = width !== this.width || height !== this.height;
+      const resChanged = forceResolution || Math.abs(nextRes - this.resolution) > 0.01;
+      if (!sizeChanged && !resChanged) return;
       this.width = width;
       this.height = height;
+      this.resolution = nextRes;
+      if (resChanged && this.app.renderer) {
+        this.app.renderer.resolution = nextRes;
+      }
       this.app.renderer.resize(width, height);
       for (const id of Object.keys(this.models)) {
         const layout = this.layouts[id];
@@ -373,43 +440,64 @@
       }
     }
 
+    setModelAutoUpdate(model, enabled) {
+      if (!model) return;
+      const next = Boolean(enabled);
+      if (Boolean(model.autoUpdate) !== next) {
+        model.autoUpdate = next;
+      }
+    }
+
     switchTo(character, options) {
       const opts = options || {};
       if (!MODEL_DEFS[character]) character = 'yuki';
-      if (!opts.force && character === this.character && this.activeModel) return;
+      if (!opts.force && character === this.character && this.activeModel) return true;
       const next = this.models[character];
-      if (!next) return;
-      if (this.activeModel && this.activeModel !== next) {
-        this.activeModel.visible = false;
-        this.activeModel.autoUpdate = false;
+      if (!next) return false;
+      for (const model of Object.values(this.models)) {
+        if (model !== next) {
+          model.visible = false;
+          this.setModelAutoUpdate(model, false);
+        }
       }
       this.character = character;
       this.activeModel = next;
       next.visible = true;
-      next.autoUpdate = true;
+      this.setModelAutoUpdate(next, this.active);
       this.host.dataset.character = character;
       this.host.dataset.expression = this.expression;
       this.applyLayout(character);
       this.applyCurrentExpression();
       this.triggerMotion('Idle', true);
+      return true;
     }
 
     setActive(active) {
-      this.active = Boolean(active);
-      if (!this.app) return;
-      if (this.active) {
-        if (this.app.ticker) this.app.ticker.start();
-        if (this.activeModel) this.activeModel.autoUpdate = true;
+      const next = Boolean(active);
+      this.active = next;
+      if (!this.app || this.destroyed) return;
+      if (next) {
+        this.lastTick = performance.now();
+        if (this.app.ticker && !this.app.ticker.started) this.app.ticker.start();
+        for (const model of Object.values(this.models)) {
+          this.setModelAutoUpdate(model, model === this.activeModel);
+        }
       } else {
-        if (this.app.ticker) this.app.ticker.stop();
-        if (this.activeModel) this.activeModel.autoUpdate = false;
+        if (this.app.ticker && this.app.ticker.started) this.app.ticker.stop();
+        for (const model of Object.values(this.models)) {
+          this.setModelAutoUpdate(model, false);
+        }
       }
     }
 
-    setCharacter(character) {
-      if (!MODEL_DEFS[character] || character === this.character) return;
-      this.switchTo(character);
-      this.triggerMotion('TapBody');
+    async setCharacter(character) {
+      if (!MODEL_DEFS[character]) return false;
+      if (character === this.character && this.activeModel && this.models[character]) return true;
+      await this.ensureModel(character);
+      if (this.destroyed) return false;
+      const switched = this.switchTo(character, { force: true });
+      if (switched) this.triggerMotion('TapBody');
+      return switched;
     }
 
     setScale(size) {
@@ -419,8 +507,6 @@
     }
 
     setAccessory(accessory) {
-      // Accessory preferences are retained for data compatibility, but no
-      // vector art is ever layered over the official Live2D models.
       if (ACCESSORIES.includes(accessory)) this.accessory = accessory;
     }
 
@@ -430,7 +516,7 @@
     }
 
     setGaze(x, y) {
-      if (!this.activeModel) return;
+      if (!this.activeModel || !this.active) return;
       const nx = clamp(x, -1, 1) * 0.88;
       const ny = clamp(-y, -1, 1) * 0.88;
       try {
@@ -439,14 +525,8 @@
       } catch (_error) {}
     }
 
-    /**
-     * Feeds the real desktop cursor position into Live2D's model.focus().
-     * Coordinates are canvas-local CSS pixels; Pixi/live2d handles the rest.
-     * A normalized follow-up makes the eye/head sweep cover the whole desktop
-     * rather than only the model's radial hit region.
-     */
     setCursorFocus(clientX, clientY) {
-      if (!this.activeModel) return;
+      if (!this.activeModel || !this.active) return;
       const rect = this.canvas.getBoundingClientRect();
       const x = clientX - rect.left;
       const y = clientY - rect.top;
@@ -509,7 +589,7 @@
     }
 
     triggerMotion(group, force) {
-      if (!this.activeModel || this.destroyed) return;
+      if (!this.activeModel || this.destroyed || !this.active) return;
       const now = performance.now();
       if (!force && now - this.lastMotionAt < 700) return;
       this.lastMotionAt = now;
@@ -518,8 +598,6 @@
         const result = model.motion(group);
         if (result && typeof result.catch === 'function') result.catch(() => {});
       } catch (_error) {}
-      // Some Live2D motion states reset the expression when they start. Put
-      // the current expression back once the motion has actually begun.
       setTimeout(() => {
         if (!this.destroyed && this.activeModel === model) this.applyCurrentExpression();
       }, 80);
@@ -561,10 +639,10 @@
       this.springs.squash.kick(4.2 * impact);
       this.springs.bob.kick(88 * impact);
       this.triggerMotion('TapBody', true);
-      if (this.pose !== 'drag') this.pose = 'land';
-      setTimeout(() => {
-        if (!this.destroyed && this.pose === 'land') this.pose = 'idle';
-      }, 380);
+      if (this.pose !== 'drag') {
+        this.pose = 'land';
+        this._landUntil = performance.now() + 380;
+      }
     }
 
     clap(duration) {
@@ -586,7 +664,7 @@
     }
 
     tick() {
-      if (this.destroyed || !this.ready || !this.activeModel) return;
+      if (this.destroyed || !this.ready || !this.active || !this.activeModel) return;
       const now = performance.now();
       const dt = Math.min(0.05, Math.max(0, (now - this.lastTick) / 1000));
       this.lastTick = now;
@@ -647,136 +725,6 @@
       model.position.set(layout.baseX, layout.baseY + extraY + springs.bob.value);
     }
 
-    refreshAccessoryPosition() {
-      if (!this.accessoryFollow || !this.activeModel) return;
-      const core = this.activeModel.internalModel && this.activeModel.internalModel.coreModel;
-      let angleX = 0;
-      let angleY = 0;
-      let angleZ = 0;
-      try {
-        if (core) {
-          angleX = Number(core.getParameterValueById('ParamAngleX')) || 0;
-          angleY = Number(core.getParameterValueById('ParamAngleY')) || 0;
-          angleZ = Number(core.getParameterValueById('ParamAngleZ')) || 0;
-        }
-      } catch (_error) {}
-      this.headMotion.x = angleX * 0.6;
-      this.headMotion.y = -angleY * 0.35;
-      this.headMotion.z = angleZ * 0.12;
-      this.accessoryFollow.setAttribute(
-        'transform',
-        `translate(${this.headMotion.x.toFixed(2)} ${this.headMotion.y.toFixed(2)}) rotate(${this.headMotion.z.toFixed(2)} 190 150)`
-      );
-    }
-
-    accessoryTheme() {
-      return (window.ChibiThemes && window.ChibiThemes[this.character]) || {
-        line: '#5b394b',
-        lineSoft: '#956079',
-        hairGloss: '#ffffff',
-        hairBase: '#ef6ba3',
-        hairMid: '#ffadd1',
-        bow: '#d93c71',
-        bowLight: '#ff8eaf',
-        gold: '#ffd873',
-        goldLine: '#c98a25',
-        accent: '#ff7fae',
-        outfit: '#fff7ee',
-        outfitDeep: '#c95d82'
-      };
-    }
-
-    buildAccessoryOverlay() {
-      if (!this.accessoryHost) return;
-      const t = this.accessoryTheme();
-      const p = this.character === 'yuki' ? 'y' : 'm';
-      this.accessoryHost.innerHTML = `
-        <svg viewBox="0 0 380 456" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-          <defs>
-            <linearGradient id="live-acc-fur-${p}" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="${t.hairGloss}"/>
-              <stop offset="48%" stop-color="${t.hairMid}"/>
-              <stop offset="100%" stop-color="${t.hairBase}"/>
-            </linearGradient>
-            <linearGradient id="live-acc-bow-${p}" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="${t.bowLight}"/>
-              <stop offset="55%" stop-color="${t.bow}"/>
-              <stop offset="100%" stop-color="${t.outfitDeep}"/>
-            </linearGradient>
-            <linearGradient id="live-acc-gold-${p}" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stop-color="#fff8c9"/>
-              <stop offset="55%" stop-color="${t.gold}"/>
-              <stop offset="100%" stop-color="${t.goldLine}"/>
-            </linearGradient>
-          </defs>
-          <g class="live-acc-offset">
-          <g class="live-acc-follow">
-            <g class="live-acc live-acc-catEars">
-              <path d="M128 100 C123 78 129 55 145 42 C159 57 168 77 169 97 C158 88 141 89 128 100 Z" fill="url(#live-acc-fur-${p})" stroke="${t.line}" stroke-width="2.6" stroke-linejoin="round"/>
-              <path d="M137 89 C134 72 138 59 145 49 C152 61 158 74 159 87 C152 83 145 84 137 89 Z" fill="${t.blush || t.bowLight}" opacity=".58"/>
-              <path d="M252 100 C257 78 251 55 235 42 C221 57 212 77 211 97 C222 88 239 89 252 100 Z" fill="url(#live-acc-fur-${p})" stroke="${t.line}" stroke-width="2.6" stroke-linejoin="round"/>
-              <path d="M243 89 C246 72 242 59 235 49 C228 61 222 74 221 87 C228 83 235 84 243 89 Z" fill="${t.blush || t.bowLight}" opacity=".58"/>
-              <path d="M122 102 C150 78 230 78 258 102" fill="none" stroke="${t.line}" stroke-width="6" stroke-linecap="round" opacity=".78"/>
-              <path d="M122 102 C150 78 230 78 258 102" fill="none" stroke="${t.hairGloss}" stroke-width="2.2" stroke-linecap="round" opacity=".7"/>
-              <path d="M146 49 C150 59 154 70 155 81 M234 49 C230 59 226 70 225 81" fill="none" stroke="${t.hairGloss}" stroke-width="1.4" opacity=".65" stroke-linecap="round"/>
-            </g>
-            <g class="live-acc live-acc-ribbon">
-              <g transform="translate(274 102) rotate(13)">
-                <path d="M0 0 C-22 -16 -37 -5 -32 9 C-27 21 -11 17 -2 7 Z" fill="url(#live-acc-bow-${p})" stroke="${t.line}" stroke-width="1.8"/>
-                <path d="M3 0 C25 -16 40 -5 35 9 C30 21 14 17 5 7 Z" fill="url(#live-acc-bow-${p})" stroke="${t.line}" stroke-width="1.8"/>
-                <path d="M-2 6 C-9 17 -16 23 -24 26 L-15 10 Z" fill="${t.bow}" stroke="${t.line}" stroke-width="1.2"/>
-                <path d="M3 6 C10 17 17 23 25 26 L16 10 Z" fill="${t.bow}" stroke="${t.line}" stroke-width="1.2"/>
-                <circle cx="1" cy="4" r="4.7" fill="${t.bowLight}" stroke="${t.line}" stroke-width="1.4"/>
-                <path d="M-18 -4 C-13 -2 -8 1 -4 4 M20 -4 C15 -2 10 1 6 4" fill="none" stroke="${t.hairGloss}" stroke-width="1.3" opacity=".65" stroke-linecap="round"/>
-              </g>
-            </g>
-            <g class="live-acc live-acc-starClip">
-              <g transform="translate(277 83) rotate(16)">
-                <path d="${starPath(0, 0, 14, 4.6)}" fill="url(#live-acc-gold-${p})" stroke="${t.goldLine}" stroke-width="1.4"/>
-                <circle cx="0" cy="0" r="2.8" fill="#fffceb"/>
-              </g>
-              <g transform="translate(294 98) rotate(-8) scale(.62)">
-                <path d="${starPath(0, 0, 14, 4.6)}" fill="url(#live-acc-gold-${p})" stroke="${t.goldLine}" stroke-width="1.4"/>
-              </g>
-              <g transform="translate(257 67) rotate(-22) scale(.44)">
-                <path d="${starPath(0, 0, 14, 4.6)}" fill="url(#live-acc-gold-${p})" stroke="${t.goldLine}" stroke-width="1.4"/>
-              </g>
-            </g>
-            <g class="live-acc live-acc-headphones">
-              <path d="M138 118 C126 62 154 40 190 40 C226 40 254 62 242 118" fill="none" stroke="${t.line}" stroke-width="9" stroke-linecap="round"/>
-              <path d="M138 118 C126 62 154 40 190 40 C226 40 254 62 242 118" fill="none" stroke="${t.hairBase}" stroke-width="5.2" stroke-linecap="round" opacity=".92"/>
-              <path d="M149 81 C157 56 170 48 185 47" fill="none" stroke="${t.hairGloss}" stroke-width="1.8" stroke-linecap="round" opacity=".72"/>
-              <g transform="translate(138 124) rotate(-6)">
-                <rect x="-13" y="-19" width="26" height="41" rx="12" fill="${t.hairBase}" stroke="${t.line}" stroke-width="2.2"/>
-                <rect x="-7" y="-12" width="14" height="27" rx="7" fill="${t.outfit}" stroke="${t.outfitDeep}" stroke-width="1.3"/>
-                <path d="${starPath(0, 1.5, 5, 1.5)}" fill="${t.gold}" stroke="${t.goldLine}" stroke-width=".7"/>
-              </g>
-              <g transform="translate(242 124) rotate(6)">
-                <rect x="-13" y="-19" width="26" height="41" rx="12" fill="${t.hairBase}" stroke="${t.line}" stroke-width="2.2"/>
-                <rect x="-7" y="-12" width="14" height="27" rx="7" fill="${t.outfit}" stroke="${t.outfitDeep}" stroke-width="1.3"/>
-                <path d="${starPath(0, 1.5, 5, 1.5)}" fill="${t.gold}" stroke="${t.goldLine}" stroke-width=".7"/>
-              </g>
-            </g>
-          </g>
-          </g>
-        </svg>`;
-      this.accessoryFollow = this.accessoryHost.querySelector('.live-acc-follow');
-      this.accessoryOffset = this.accessoryHost.querySelector('.live-acc-offset');
-      const profile = FIT_PROFILES[this.character] || {};
-      if (this.accessoryOffset) {
-        const sizeFactor = SIZE_FACTORS[this.scale] || 1;
-        const s = (Number(profile.accessoryScale) || 1) * sizeFactor;
-        const dy = (Number(profile.accessoryOffsetY) || 0) * sizeFactor;
-        this.accessoryOffset.setAttribute(
-          'transform',
-          `translate(190 150) translate(0 ${dy.toFixed(2)}) scale(${s.toFixed(3)}) translate(-190 -150)`
-        );
-      }
-      ACCESSORIES.forEach((name) => this.host.classList.remove('acc-' + name));
-      this.host.classList.add('acc-' + this.accessory);
-      this.refreshAccessoryPosition();
-    }
-
     fail(reason) {
       if (this.failed || this.destroyed) return;
       this.failed = true;
@@ -796,6 +744,9 @@
         library: window.PIXI && window.PIXI.live2d ? 'pixi-live2d-display' : 'none',
         pixi: window.PIXI ? window.PIXI.VERSION : null,
         models: Object.fromEntries(Object.keys(MODEL_DEFS).map((id) => [id, Boolean(this.models[id])])),
+        failedModels: Object.assign({}, this.failedModels),
+        active: this.active,
+        resolution: this.resolution,
         sizes: Object.fromEntries(Object.entries(this.layouts).map(([id, layout]) => [id, {
           originalWidth: layout.originalWidth,
           originalHeight: layout.originalHeight,
@@ -809,35 +760,22 @@
     destroy() {
       if (this.destroyed) return;
       this.destroyed = true;
+      this.active = false;
       if (this.expressionTimer) clearTimeout(this.expressionTimer);
       if (this.idleTimer) clearInterval(this.idleTimer);
       window.removeEventListener('resize', this.onWindowResize);
       this.canvas.removeEventListener('webglcontextlost', this.onContextLost, false);
       for (const model of Object.values(this.models)) {
-        try {
-          model.destroy();
-        } catch (_error) {}
+        destroyModelSafe(model);
       }
       this.models = {};
+      this.loadingPromises = {};
       try {
-        if (this.app) this.app.destroy(true, { children: true, texture: false, baseTexture: false });
+        if (this.app) this.app.destroy(true, { children: true, texture: true, baseTexture: true });
       } catch (_error) {}
       this.app = null;
       this.activeModel = null;
     }
-  }
-
-  function starPath(cx, cy, outer, inner) {
-    const o = Number(outer) || 10;
-    const i = inner === undefined ? o * 0.3 : Number(inner);
-    return [
-      'M', cx, cy - o,
-      'Q', cx + i, cy - i, cx + o, cy,
-      'Q', cx + i, cy + i, cx, cy + o,
-      'Q', cx - i, cy + i, cx - o, cy,
-      'Q', cx - i, cy - i, cx, cy - o,
-      'Z'
-    ].join(' ');
   }
 
   window.Live2DCharacter = Live2DCharacter;

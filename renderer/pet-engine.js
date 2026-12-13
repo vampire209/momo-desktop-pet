@@ -149,10 +149,14 @@
 
     applyScreenInfo(info) {
       if (!info) return;
+      const prevScale = this.screenInfo && this.screenInfo.scaleFactor;
       this.screenInfo = info;
       if (info.bounds && !this.drag && !this.toss) {
         this.windowPos.x = info.bounds.x;
         this.windowPos.y = info.bounds.y;
+      }
+      if (info.scaleFactor && prevScale && info.scaleFactor !== prevScale && this.character && typeof this.character.resize === 'function') {
+        this.character.resize(true);
       }
       if (info.cursor) this.updateGazeFromScreen(info.cursor.x, info.cursor.y);
     }
@@ -212,15 +216,22 @@
       };
     }
 
-    moveWindowTo(x, y) {
+    moveWindowTo(x, y, options) {
+      const opts = options || {};
       if (this.preview) {
         this.windowPos = { x, y };
         return this.windowPos;
       }
-      const target = this.clampWindow(x, y);
+      const target = opts.raw
+        ? { x: Math.round(x), y: Math.round(y) }
+        : this.clampWindow(x, y);
       this.windowPos = target;
       if (this.api && this.api.setWindowPosition) {
-        this.api.setWindowPosition({ x: target.x, y: target.y }).catch(() => {});
+        this.api.setWindowPosition({ x: target.x, y: target.y }).then((clamped) => {
+          if (clamped && Number.isFinite(clamped.x) && Number.isFinite(clamped.y)) {
+            this.windowPos = { x: clamped.x, y: clamped.y };
+          }
+        }).catch(() => {});
       }
       return target;
     }
@@ -373,7 +384,9 @@
       this.drag.lastX = event.screenX;
       this.drag.lastY = event.screenY;
       this.drag.lastSampleAt = now;
-      this.moveWindowTo(targetX, targetY);
+      // Send raw target coordinates during drag so main process can arbitrate
+      // smoothly across multi-monitor work areas.
+      this.moveWindowTo(targetX, targetY, { raw: true });
       this.character.setDragging(vx);
       this.character.setGaze(Math.max(-1, Math.min(1, dx / 40)), -0.15);
     }
@@ -823,10 +836,26 @@
       this.loadScreenInfo();
     }
 
+    setPausedByVisibility(hidden) {
+      this.hidden = Boolean(hidden);
+      if (this.hidden) {
+        if (this.raf) {
+          cancelAnimationFrame(this.raf);
+          this.raf = null;
+        }
+      } else if (!this.raf && !this.destroyed) {
+        this.start();
+      }
+    }
+
     start() {
+      if (this.hidden || this.destroyed) return;
       this.lastFrame = nowMs();
       const loop = (time) => {
-        if (this.destroyed) return;
+        if (this.destroyed || this.hidden) {
+          this.raf = null;
+          return;
+        }
         const now = typeof time === 'number' ? time : nowMs();
         const dt = Math.min(0.05, Math.max(0, (now - this.lastFrame) / 1000));
         this.lastFrame = now;

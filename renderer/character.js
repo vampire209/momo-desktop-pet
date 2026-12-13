@@ -870,9 +870,12 @@
       };
 
       this.gazeTarget = { x: 0, y: 0 };
+      this.active = Boolean(opts.active !== false);
       this.mount();
-      this.scheduleBlink();
-      this.start();
+      if (this.active) {
+        this.scheduleBlink();
+        this.start();
+      }
     }
 
     mount() {
@@ -904,11 +907,34 @@
       this.setVibe(this.vibe);
     }
 
+    setActive(active) {
+      const next = Boolean(active);
+      if (this.active === next) return;
+      this.active = next;
+      if (this.active) {
+        this.scheduleBlink();
+        this.start();
+      } else {
+        if (this.raf) {
+          cancelAnimationFrame(this.raf);
+          this.raf = null;
+        }
+        if (this.blinkTimer) {
+          clearTimeout(this.blinkTimer);
+          this.blinkTimer = null;
+        }
+      }
+    }
+
     start() {
       if (this.raf) cancelAnimationFrame(this.raf);
+      if (!this.active || this.destroyed) return;
       this.lastFrame = performance.now();
       const loop = (now) => {
-        if (this.destroyed) return;
+        if (this.destroyed || !this.active) {
+          this.raf = null;
+          return;
+        }
         const dt = Math.min(0.05, Math.max(0, (now - this.lastFrame) / 1000));
         this.lastFrame = now;
         this.update(dt, now / 1000);

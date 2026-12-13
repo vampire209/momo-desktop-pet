@@ -3,3 +3,8 @@ shots/
 *.log
 .DS_Store
 Thumbs.db
+
+# Optional proprietary Live2D assets (© Live2D Inc.) — install locally via `npm run setup:live2d`
+assets/live2d/vendor/live2dcubismcore.min.js
+assets/live2d/Mao/
+assets/live2d/Rice/

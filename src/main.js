@@ -16,6 +16,7 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const Save = require('./shared/save-state');
+const { resolveAllowedRuntimeFile } = require('./shared/runtime-paths');
 
 const WINDOW_WIDTH = 400;
 const WINDOW_HEIGHT = 480;
@@ -79,19 +80,7 @@ function resolveAppProtocolFile(requestUrl) {
     return null;
   }
   if (url.protocol !== 'app:' || url.hostname !== 'local') return null;
-  let pathname;
-  try {
-    pathname = decodeURIComponent(url.pathname);
-  } catch (_error) {
-    return null;
-  }
-  if (!pathname || pathname === '/') pathname = '/renderer/index.html';
-  if (pathname.includes('\0')) return null;
-  const relative = pathname.replace(/^\/+/, '');
-  const filePath = path.resolve(PROJECT_ROOT, relative);
-  const rootWithSeparator = PROJECT_ROOT.endsWith(path.sep) ? PROJECT_ROOT : PROJECT_ROOT + path.sep;
-  if (filePath !== PROJECT_ROOT && !filePath.startsWith(rootWithSeparator)) return null;
-  return filePath;
+  return resolveAllowedRuntimeFile(PROJECT_ROOT, url.pathname, { checkRealpath: true });
 }
 
 function registerAppProtocol() {
@@ -151,8 +140,16 @@ let saveTimer = null;
 let cursorTimer = null;
 let smokeTimer = null;
 let isQuitting = false;
-let ignoreMouseApplied = true;
+let mouseStateApplied = null;
 let hoverInteractive = false;
+let windowHidden = false;
+let topMostLevel = 'screen-saver';
+let rendererGone = false;
+let crashTimestamps = [];
+let skipInitialWrite = false;
+let cachedDisplays = [];
+let displayRevision = 0;
+let lastBroadcastSig = '';
 
 // ---------------------------------------------------------------------------
 // State persistence
@@ -162,11 +159,35 @@ function statePath() {
   return path.join(app.getPath('userData'), 'momo-pet-save.json');
 }
 
-function loadStateFromDisk() {
+function backupCorruptSave(filePath) {
   try {
-    const raw = fs.readFileSync(statePath(), 'utf8').replace(/^\uFEFF/, '');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backup = path.join(path.dirname(filePath), `momo-pet-save.corrupt-${stamp}.json`);
+    fs.copyFileSync(filePath, backup);
+    console.warn('[Momo] Backed up corrupted save file to:', backup);
+  } catch (error) {
+    console.warn('[Momo] Could not back up corrupted save file:', error.message);
+  }
+}
+
+function loadStateFromDisk() {
+  const target = statePath();
+  let raw;
+  try {
+    raw = fs.readFileSync(target, 'utf8').replace(/^\uFEFF/, '');
+  } catch (error) {
+    if (error && error.code === 'ENOENT') {
+      return Save.normalizeState(null);
+    }
+    console.error('[Momo] Could not read save file (preserving disk copy):', error.message);
+    skipInitialWrite = true;
+    return Save.normalizeState(null);
+  }
+  try {
     return Save.normalizeState(JSON.parse(raw));
-  } catch (_error) {
+  } catch (error) {
+    console.error('[Momo] Corrupted save JSON detected:', error.message);
+    backupCorruptSave(target);
     return Save.normalizeState(null);
   }
 }
@@ -224,18 +245,55 @@ function outerWindowSize() {
   return { width: WINDOW_WIDTH, height: WINDOW_HEIGHT };
 }
 
+function refreshDisplayCache() {
+  cachedDisplays = screen.getAllDisplays().map((d) => ({
+    id: d.id,
+    workArea: d.workArea,
+    bounds: d.bounds,
+    scaleFactor: d.scaleFactor
+  }));
+  displayRevision += 1;
+}
+
+function registerDisplayListeners() {
+  refreshDisplayCache();
+  const onDisplayChanged = () => {
+    refreshDisplayCache();
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const bounds = mainWindow.getBounds();
+    const clamped = clampWindowPosition(bounds.x, bounds.y);
+    if (clamped.x !== bounds.x || clamped.y !== bounds.y) {
+      mainWindow.setPosition(clamped.x, clamped.y);
+      state.position = clamped;
+      scheduleStateSave();
+    }
+    lastBroadcastSig = '';
+    if (!windowHidden && mainWindow.isVisible()) {
+      mainWindow.webContents.send('screen:update', collectScreenInfo());
+    }
+  };
+  screen.on('display-added', onDisplayChanged);
+  screen.on('display-removed', onDisplayChanged);
+  screen.on('display-metrics-changed', onDisplayChanged);
+}
+
 function clampWindowPosition(x, y) {
   const size = outerWindowSize();
+  const numX = Number(x);
+  const numY = Number(y);
+  const primary = screen.getPrimaryDisplay().workArea;
+  const safeX = Number.isFinite(numX) ? numX : primary.x;
+  const safeY = Number.isFinite(numY) ? numY : primary.y;
   const display = screen.getDisplayNearestPoint({
-    x: Math.round(Number(x) + size.width / 2),
-    y: Math.round(Number(y) + size.height / 2)
+    x: Math.round(safeX + size.width / 2),
+    y: Math.round(safeY + size.height / 2)
   });
   const area = display.workArea;
   const maxX = area.x + Math.max(0, area.width - size.width);
   const maxY = area.y + Math.max(0, area.height - size.height);
   return {
-    x: Math.round(Math.min(maxX, Math.max(area.x, Number(x) || area.x))),
-    y: Math.round(Math.min(maxY, Math.max(area.y, Number(y) || area.y)))
+    x: Math.round(Math.min(maxX, Math.max(area.x, safeX))),
+    y: Math.round(Math.min(maxY, Math.max(area.y, safeY)))
   };
 }
 
@@ -258,17 +316,14 @@ function centerWindowPosition() {
 }
 
 function collectScreenInfo() {
+  if (!cachedDisplays.length) refreshDisplayCache();
   if (!mainWindow || mainWindow.isDestroyed()) {
     return {
       cursor: screen.getCursorScreenPoint(),
       bounds: { x: 0, y: 0, width: WINDOW_WIDTH, height: WINDOW_HEIGHT },
       workArea: screen.getPrimaryDisplay().workArea,
-      displays: screen.getAllDisplays().map((d) => ({
-        id: d.id,
-        workArea: d.workArea,
-        bounds: d.bounds,
-        scaleFactor: d.scaleFactor
-      }))
+      displays: cachedDisplays,
+      displayRevision
     };
   }
   const bounds = mainWindow.getBounds();
@@ -279,39 +334,66 @@ function collectScreenInfo() {
     bounds,
     contentSize: { width: contentSize[0], height: contentSize[1] },
     workArea: display.workArea,
+    scaleFactor: display.scaleFactor || 1,
     windowSize: { width: bounds.width, height: bounds.height },
-    displays: screen.getAllDisplays().map((d) => ({
-      id: d.id,
-      workArea: d.workArea,
-      bounds: d.bounds,
-      scaleFactor: d.scaleFactor
-    }))
+    displays: cachedDisplays,
+    displayRevision
   };
 }
 
+function stopCursorBroadcast() {
+  if (cursorTimer) {
+    clearInterval(cursorTimer);
+    cursorTimer = null;
+  }
+}
+
 function startCursorBroadcast() {
-  if (cursorTimer) clearInterval(cursorTimer);
+  stopCursorBroadcast();
+  lastBroadcastSig = '';
   cursorTimer = setInterval(() => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!mainWindow || mainWindow.isDestroyed() || windowHidden) return;
     if (!mainWindow.isVisible() || mainWindow.isMinimized()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const bounds = mainWindow.getBounds();
+    const sig = `${cursor.x},${cursor.y}|${bounds.x},${bounds.y},${bounds.width},${bounds.height}|${displayRevision}`;
+    if (sig === lastBroadcastSig) return;
+    lastBroadcastSig = sig;
     const info = collectScreenInfo();
     mainWindow.webContents.send('screen:update', info);
   }, CURSOR_BROADCAST_MS);
 }
 
 // ---------------------------------------------------------------------------
-// Click-through management (IPC-only, de-duplicated)
+// Click-through & window-state management (hidden / locked / interactive)
 // ---------------------------------------------------------------------------
 
 function applyIgnoreMouse() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const shouldIgnore = state.clickThrough || !hoverInteractive;
-  if (shouldIgnore === ignoreMouseApplied) return;
-  ignoreMouseApplied = shouldIgnore;
-  if (shouldIgnore) {
+  let nextMode = 'interactive';
+  if (windowHidden) {
+    nextMode = 'hidden';
+  } else if (state.clickThrough) {
+    nextMode = 'locked-passthrough';
+  } else if (!hoverInteractive) {
+    nextMode = 'hover-passthrough';
+  }
+  if (nextMode === mouseStateApplied) return;
+  mouseStateApplied = nextMode;
+  if (nextMode === 'interactive') {
+    mainWindow.setIgnoreMouseEvents(false);
+  } else if (nextMode === 'hover-passthrough') {
     mainWindow.setIgnoreMouseEvents(true, { forward: true });
   } else {
-    mainWindow.setIgnoreMouseEvents(false);
+    // Hidden or locked click-through: do NOT pass { forward: true } so Windows
+    // removes the global WH_MOUSE_LL hook while locked or hidden.
+    mainWindow.setIgnoreMouseEvents(true);
+  }
+}
+
+function notifyVisibility(visible) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('window:visibility', { visible: Boolean(visible) });
   }
 }
 
@@ -320,21 +402,63 @@ function setHoverInteractive(active) {
   applyIgnoreMouse();
 }
 
-function showMainWindow() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.showInactive();
-  mainWindow.setAlwaysOnTop(true, 'screen-saver');
+function hideMainWindow() {
+  windowHidden = true;
+  hoverInteractive = false;
+  stopCursorBroadcast();
   applyIgnoreMouse();
+  notifyVisibility(false);
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+    mainWindow.hide();
+  }
+  rebuildTrayMenu();
+}
+
+function ensureLiveWindow() {
+  if (!mainWindow || mainWindow.isDestroyed() || rendererGone) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.destroy();
+      } catch (_error) {}
+    }
+    mainWindow = null;
+    rendererGone = false;
+    createWindow();
+    return true;
+  }
+  return false;
+}
+
+function showMainWindow() {
+  const recreated = ensureLiveWindow();
+  windowHidden = false;
+  if (!recreated && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.showInactive();
+    mainWindow.setAlwaysOnTop(true, topMostLevel);
+  }
+  applyIgnoreMouse();
+  notifyVisibility(true);
+  startCursorBroadcast();
+  rebuildTrayMenu();
 }
 
 function summonToCenter() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const recreated = ensureLiveWindow();
   const position = centerWindowPosition();
-  mainWindow.setPosition(position.x, position.y);
   state.position = position;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setPosition(position.x, position.y);
+  }
   scheduleStateSave();
-  showMainWindow();
-  if (mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+  windowHidden = false;
+  if (!recreated && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.showInactive();
+    mainWindow.setAlwaysOnTop(true, topMostLevel);
+  }
+  applyIgnoreMouse();
+  notifyVisibility(true);
+  startCursorBroadcast();
+  if (mainWindow && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send('pet:summon');
   }
   rebuildTrayMenu();
@@ -506,6 +630,10 @@ function rebuildTrayMenu() {
       click: () => summonToCenter()
     },
     {
+      label: windowHidden ? '显示桌宠' : '隐藏桌宠',
+      click: () => (windowHidden ? showMainWindow() : hideMainWindow())
+    },
+    {
       label: '切换角色',
       submenu: [
         {
@@ -534,6 +662,18 @@ function rebuildTrayMenu() {
       type: 'checkbox',
       checked: state.clickThrough,
       click: (item) => setClickThroughFromTray(item.checked)
+    },
+    {
+      label: '强力置顶（覆盖任务栏/弹窗）',
+      type: 'checkbox',
+      checked: topMostLevel === 'screen-saver',
+      click: (item) => {
+        topMostLevel = item.checked ? 'screen-saver' : 'floating';
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.setAlwaysOnTop(true, topMostLevel);
+        }
+        rebuildTrayMenu();
+      }
     },
     {
       label: '静音切换',
@@ -611,16 +751,17 @@ function createWindow() {
   mainWindow.setPosition(correctedPosition.x, correctedPosition.y);
   state.position = correctedPosition;
 
-  mainWindow.setAlwaysOnTop(true, 'screen-saver');
-  mainWindow.setIgnoreMouseEvents(true, { forward: true });
-  ignoreMouseApplied = true;
+  mainWindow.setAlwaysOnTop(true, topMostLevel);
+  mouseStateApplied = null;
+  applyIgnoreMouse();
 
   mainWindow.loadURL(APP_ORIGIN + '/renderer/index.html');
 
   mainWindow.once('ready-to-show', () => {
-    if (isSmokeTest) return;
+    if (isSmokeTest || windowHidden) return;
     mainWindow.showInactive();
-    mainWindow.setAlwaysOnTop(true, 'screen-saver');
+    mainWindow.setAlwaysOnTop(true, topMostLevel);
+    notifyVisibility(true);
   });
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -631,13 +772,12 @@ function createWindow() {
   mainWindow.on('close', (event) => {
     if (!isQuitting) {
       event.preventDefault();
-      mainWindow.hide();
-      setHoverInteractive(false);
+      hideMainWindow();
     }
   });
 
   mainWindow.on('show', () => {
-    mainWindow.setAlwaysOnTop(true, 'screen-saver');
+    mainWindow.setAlwaysOnTop(true, topMostLevel);
   });
 
   mainWindow.on('closed', () => {
@@ -646,9 +786,21 @@ function createWindow() {
 
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     console.error('[Momo] Renderer gone:', details.reason);
+    rendererGone = true;
+    stopCursorBroadcast();
     if (isSmokeTest) {
       writeSmokeMarker({ ok: false, error: 'renderer-gone:' + details.reason });
       app.exit(2);
+      return;
+    }
+    if (isQuitting) return;
+    const now = Date.now();
+    crashTimestamps = crashTimestamps.filter((ts) => now - ts < 60000);
+    if (crashTimestamps.length < 2) {
+      crashTimestamps.push(now);
+      setTimeout(() => {
+        if (!isQuitting && rendererGone) showMainWindow();
+      }, 600);
     }
   });
 
@@ -665,14 +817,29 @@ function createWindow() {
 // IPC
 // ---------------------------------------------------------------------------
 
-function registerIpc() {
-  ipcMain.handle('state:load', () => state);
+function isTrustedSender(event) {
+  if (!event || !mainWindow || mainWindow.isDestroyed()) return false;
+  if (event.sender !== mainWindow.webContents) return false;
+  if (event.senderFrame && mainWindow.webContents.mainFrame && event.senderFrame !== mainWindow.webContents.mainFrame) {
+    return false;
+  }
+  const url = (event.senderFrame && event.senderFrame.url) || (event.sender && event.sender.getURL && event.sender.getURL()) || '';
+  return url.startsWith(APP_ORIGIN + '/');
+}
 
-  ipcMain.handle('state:save', (_event, patch) => {
+function registerIpc() {
+  ipcMain.handle('state:load', (event) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted IPC sender');
+    return state;
+  });
+
+  ipcMain.handle('state:save', (event, patch) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted IPC sender');
+    const safePatch = patch && typeof patch === 'object' ? patch : {};
     const before = state;
-    state = Save.mergeState(state, patch);
-    if (patch && patch.position) {
-      const clamped = clampWindowPosition(patch.position.x, patch.position.y);
+    state = Save.mergeState(state, safePatch);
+    if (safePatch.position && Number.isFinite(Number(safePatch.position.x)) && Number.isFinite(Number(safePatch.position.y))) {
+      const clamped = clampWindowPosition(Number(safePatch.position.x), Number(safePatch.position.y));
       state.position = clamped;
     }
     if (state.clickThrough !== before.clickThrough) {
@@ -686,23 +853,31 @@ function registerIpc() {
     return state;
   });
 
-  ipcMain.handle('screen:get-info', () => collectScreenInfo());
+  ipcMain.handle('screen:get-info', (event) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted IPC sender');
+    return collectScreenInfo();
+  });
 
-  ipcMain.handle('window:set-pos', (_event, position) => {
-    if (!mainWindow || mainWindow.isDestroyed() || !position) return null;
-    const target = clampWindowPosition(position.x, position.y);
+  ipcMain.handle('window:set-pos', (event, position) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted IPC sender');
+    if (!mainWindow || mainWindow.isDestroyed() || !position || typeof position !== 'object') return null;
+    const x = Number(position.x);
+    const y = Number(position.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const target = clampWindowPosition(x, y);
     mainWindow.setPosition(target.x, target.y);
     state.position = target;
     scheduleStateSave();
     return target;
   });
 
-  ipcMain.on('mouse:hover', (_event, active) => {
+  ipcMain.on('mouse:hover', (event, active) => {
+    if (!isTrustedSender(event)) return;
     setHoverInteractive(Boolean(active));
   });
 
-  ipcMain.on('app:smoke-ready', (_event, rendererReport) => {
-    if (!isSmokeTest) return;
+  ipcMain.on('app:smoke-ready', (event, rendererReport) => {
+    if (!isSmokeTest || !isTrustedSender(event)) return;
     if (smokeTimer) clearTimeout(smokeTimer);
     console.log('MOMO_SMOKE_READY');
     console.log('MOMO_SMOKE_STATE=' + JSON.stringify({ characters: Save.CHARACTERS, accessories: Save.ACCESSORIES }));
@@ -724,12 +899,16 @@ function registerIpc() {
     setTimeout(() => app.exit(0), 80);
   });
 
-  ipcMain.on('app:quit', () => {
+  ipcMain.on('app:quit', (event) => {
+    if (!isTrustedSender(event)) return;
     isQuitting = true;
     app.quit();
   });
 
-  ipcMain.on('window:center', () => summonToCenter());
+  ipcMain.on('window:center', (event) => {
+    if (!isTrustedSender(event)) return;
+    summonToCenter();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -746,11 +925,12 @@ app.whenReady().then(() => {
   app.setAppUserModelId('com.momo.yuki.desktop-pet');
   Menu.setApplicationMenu(null);
   registerAppProtocol();
+  registerDisplayListeners();
   state = loadStateFromDisk();
   registerIpc();
   createWindow();
   createTray();
-  writeStateNow();
+  if (!skipInitialWrite) writeStateNow();
   startCursorBroadcast();
 
   app.on('activate', () => {

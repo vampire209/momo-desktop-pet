@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Tray / app events
   onTrayCommand: (callback) => subscribe('tray:command', callback),
   onSummon: (callback) => subscribe('pet:summon', callback),
+  onVisibilityChange: (callback) => subscribe('window:visibility', callback),
   quit: () => ipcRenderer.send('app:quit'),
 
   // Automated smoke-test handshake

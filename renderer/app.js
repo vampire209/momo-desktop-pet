@@ -204,7 +204,14 @@
       return;
     }
     if (api && api.saveState) {
-      api.saveState(persistedPayload()).catch((error) => console.warn('[Momo] saveState failed', error));
+      let patch = persistedPayload();
+      if (extra && typeof extra === 'object') {
+        patch = Object.assign({}, extra);
+        delete patch.position;
+      }
+      if (Object.keys(patch).length > 0) {
+        api.saveState(patch).catch((error) => console.warn('[Momo] saveState failed', error));
+      }
     }
   }
 
@@ -219,7 +226,14 @@
         window.localStorage.setItem(PREVIEW_STORAGE_KEY, JSON.stringify(state));
       } catch (_error) {}
     } else if (api && api.saveState) {
-      api.saveState(persistedPayload()).catch(() => {});
+      let patch = persistedPayload();
+      if (extra && typeof extra === 'object') {
+        patch = Object.assign({}, extra);
+        delete patch.position;
+      }
+      if (Object.keys(patch).length > 0) {
+        api.saveState(patch).catch(() => {});
+      }
     }
     renderUI();
   }
@@ -228,14 +242,20 @@
   // Character renderer selection: Live2D primary, SVG fallback
   // ---------------------------------------------------------------------------
 
-  function createSvgFallback() {
-    const svgCharacterId = window.ChibiThemes && window.ChibiThemes[state.character]
-      ? state.character
+  let windowVisible = true;
+  let live2dUnavailable = false;
+  let rendererSwitchSeq = 0;
+
+  function createSvgFallback(characterId) {
+    const targetId = characterId || state.character;
+    const svgCharacterId = window.ChibiThemes && window.ChibiThemes[targetId]
+      ? targetId
       : 'momo';
     if (!svgCharacter) {
       svgCharacter = new window.ChibiCharacter(dom.svgHost, {
         character: svgCharacterId,
-        accessory: state.accessory
+        accessory: state.accessory,
+        active: false
       });
     } else {
       svgCharacter.setCharacter(svgCharacterId);
@@ -243,6 +263,25 @@
     svgCharacter.setScale(state.scale);
     svgCharacter.setAccessory(state.accessory);
     return svgCharacter;
+  }
+
+  async function ensureSpriteRenderer() {
+    if (spriteCharacter) return spriteCharacter;
+    if (!window.SpriteCharacter) {
+      spriteError = 'Sprite renderer unavailable';
+      return null;
+    }
+    try {
+      const instance = await window.SpriteCharacter.create({ host: dom.spriteHost, image: dom.momoSprite });
+      instance.setActive(false);
+      spriteCharacter = instance;
+      spriteError = null;
+      return spriteCharacter;
+    } catch (error) {
+      spriteError = (error && error.message) || String(error);
+      console.warn('[Momo] Momo sprite unavailable:', spriteError);
+      return null;
+    }
   }
 
   function waitForLive2D(options, timeoutMs) {
@@ -273,35 +312,96 @@
     });
   }
 
-  function activateCharacterRenderer(characterId) {
-    const id = NAMES[characterId] ? characterId : 'yuki';
-    let mode = 'svg';
-    if (id === 'momo' && spriteCharacter) mode = 'sprite';
-    else if ((id === 'yuki' || id === 'mao') && live2dCharacter) mode = 'live2d';
+  async function ensureLive2dRenderer(targetCharacter) {
+    if (live2dCharacter && !live2dCharacter.destroyed) {
+      return live2dCharacter;
+    }
+    if (live2dUnavailable || !window.Live2DCharacter) {
+      live2dError = live2dError || 'Live2D scripts unavailable';
+      return null;
+    }
+    if (dom.live2dLoading) dom.live2dLoading.hidden = false;
+    try {
+      const instance = await waitForLive2D({
+        host: dom.live2dHost,
+        canvas: dom.live2dCanvas,
+        loadingElement: dom.live2dLoading,
+        character: targetCharacter === 'mao' ? 'mao' : 'yuki',
+        accessory: state.accessory,
+        scale: state.scale,
+        active: false,
+        width: dom.characterWrap.clientWidth || 380,
+        height: dom.characterWrap.clientHeight || 322,
+        onFailure: (reason) => handleLive2dFailure(reason)
+      }, 18000);
+      live2dCharacter = instance;
+      live2dError = null;
+      return live2dCharacter;
+    } catch (error) {
+      live2dError = (error && error.message) || String(error);
+      console.warn('[Momo] Live2D renderer unavailable:', live2dError);
+      if (live2dError.includes('WebGL') || live2dError.includes('Live2DCubismCore') || live2dError.includes('PIXI')) {
+        live2dUnavailable = true;
+      }
+      return null;
+    } finally {
+      if (dom.live2dLoading) dom.live2dLoading.hidden = true;
+    }
+  }
 
+  function applyRendererVisibility(mode) {
     rendererMode = mode;
     dom.characterWrap.dataset.renderer = mode;
     dom.live2dHost.hidden = mode !== 'live2d';
     dom.spriteHost.hidden = mode !== 'sprite';
     dom.svgHost.hidden = mode !== 'svg';
-    if (live2dCharacter) live2dCharacter.setActive(mode === 'live2d');
-    if (spriteCharacter) spriteCharacter.setActive(mode === 'sprite');
+    if (live2dCharacter) live2dCharacter.setActive(windowVisible && mode === 'live2d');
+    if (spriteCharacter) spriteCharacter.setActive(windowVisible && mode === 'sprite');
+    if (svgCharacter) svgCharacter.setActive(windowVisible && mode === 'svg');
+    if (dom.accessorySection) dom.accessorySection.hidden = mode !== 'svg';
+  }
 
-    if (mode === 'live2d') {
-      live2dCharacter.setCharacter(id);
-      character = live2dCharacter;
-    } else if (mode === 'sprite') {
-      spriteCharacter.setCharacter('momo');
-      character = spriteCharacter;
-    } else {
-      createSvgFallback();
+  async function activateCharacterRenderer(characterId) {
+    const seq = ++rendererSwitchSeq;
+    const id = NAMES[characterId] ? characterId : 'yuki';
+    let mode = 'svg';
+
+    if (id === 'momo') {
+      const sprite = await ensureSpriteRenderer();
+      if (seq !== rendererSwitchSeq) return character;
+      if (sprite) {
+        sprite.setCharacter('momo');
+        character = sprite;
+        mode = 'sprite';
+      }
+    } else if (id === 'yuki' || id === 'mao') {
+      const live2d = await ensureLive2dRenderer(id);
+      if (seq !== rendererSwitchSeq) return character;
+      if (live2d) {
+        try {
+          const ok = await live2d.setCharacter(id);
+          if (seq !== rendererSwitchSeq) return character;
+          if (ok) {
+            character = live2d;
+            mode = 'live2d';
+          }
+        } catch (error) {
+          live2dError = (error && error.message) || String(error);
+          console.warn(`[Momo] Live2D model ${id} failed:`, live2dError);
+        }
+      }
+    }
+
+    if (mode === 'svg') {
+      createSvgFallback(id);
       svgCharacter.setCharacter(id);
       character = svgCharacter;
     }
+
+    applyRendererVisibility(mode);
     character.setScale(state.scale);
     character.setAccessory(state.accessory);
     if (engine) engine.character = character;
-    if (dom.accessorySection) dom.accessorySection.hidden = mode !== 'svg';
     return character;
   }
 
@@ -312,61 +412,38 @@
       : 'idle';
     const previousPose = character && character.pose ? character.pose : 'idle';
     live2dError = String(reason || 'Live2D runtime failure');
+    live2dUnavailable = true;
     const old = live2dCharacter;
     live2dCharacter = null;
     if (old) {
       try { old.destroy(); } catch (_error) {}
     }
     if (wasActive && initialized && engine) {
-      activateCharacterRenderer(state.character);
-      if (character) {
-        character.setExpression(previousExpression);
-        character.setPose(previousPose === 'drag' ? 'idle' : previousPose);
-      }
-      if (engine) engine.character = character;
+      createSvgFallback(state.character);
+      character = svgCharacter;
+      applyRendererVisibility('svg');
+      character.setExpression(previousExpression);
+      character.setPose(previousPose === 'drag' ? 'idle' : previousPose);
+      engine.character = character;
       showToast('Live2D 不可用，已切换到轻量 SVG 模式');
     }
     console.warn('[Momo] Live2D renderer failure:', live2dError);
   }
 
   async function prepareRenderers() {
-    if (dom.live2dLoading) dom.live2dLoading.hidden = false;
-    dom.live2dHost.hidden = false;
-    const live2dInitialCharacter = state.character === 'mao' ? 'mao' : 'yuki';
-    const livePromise = window.Live2DCharacter
-      ? waitForLive2D({
-        host: dom.live2dHost,
-        canvas: dom.live2dCanvas,
-        loadingElement: dom.live2dLoading,
-        character: live2dInitialCharacter,
-        accessory: state.accessory,
-        scale: state.scale,
-        width: dom.characterWrap.clientWidth || 380,
-        height: dom.characterWrap.clientHeight || 322,
-        onFailure: (reason) => handleLive2dFailure(reason)
-      }, 18000)
-      : Promise.reject(new Error('Live2D scripts unavailable'));
-    const spritePromise = window.SpriteCharacter
-      ? window.SpriteCharacter.create({ host: dom.spriteHost, image: dom.momoSprite })
-      : Promise.reject(new Error('Sprite renderer unavailable'));
-
-    const [liveResult, spriteResult] = await Promise.allSettled([livePromise, spritePromise]);
-    if (liveResult.status === 'fulfilled') {
-      live2dCharacter = liveResult.value;
-      live2dCharacter.setActive(false);
-    } else {
-      live2dError = (liveResult.reason && liveResult.reason.message) || String(liveResult.reason);
-      console.warn('[Momo] Live2D renderer unavailable:', live2dError);
+    // Lazy startup: only initialize the renderer needed by the active character.
+    await activateCharacterRenderer(state.character);
+    // On a fresh clone without optional Live2D files, gracefully present Momo's
+    // high-res chibi sprite instead of dropping immediately to SVG if available.
+    if (rendererMode === 'svg' && state.character !== 'momo') {
+      const sprite = await ensureSpriteRenderer();
+      if (sprite && !isPreview && !window.__smokeKeepCharacter) {
+        state = Save.mergeState(state, { character: 'momo' });
+        await activateCharacterRenderer('momo');
+        showToast('未检测到本地 Live2D 模型，已先为你切换至粉毛桃桃');
+        return;
+      }
     }
-    if (spriteResult.status === 'fulfilled') {
-      spriteCharacter = spriteResult.value;
-      spriteCharacter.setActive(false);
-    } else {
-      spriteError = (spriteResult.reason && spriteResult.reason.message) || String(spriteResult.reason);
-      console.warn('[Momo] Momo sprite unavailable:', spriteError);
-    }
-    if (dom.live2dLoading) dom.live2dLoading.hidden = true;
-    activateCharacterRenderer(state.character);
     if (rendererMode === 'svg') {
       showToast('高精度资源暂不可用，已切换到 SVG 兼容模式');
     }
@@ -532,13 +609,13 @@
     if (dom.accessorySection) dom.accessorySection.hidden = rendererMode !== 'svg';
   }
 
-  function updateCharacterState(options) {
+  async function updateCharacterState(options) {
     const opts = options || {};
+    await activateCharacterRenderer(state.character);
     if (!character) return;
-    activateCharacterRenderer(state.character);
     character.setAccessory(state.accessory);
     character.setScale(state.scale);
-    minigames.setCharacter(state.character);
+    if (minigames) minigames.setCharacter(state.character);
     document.body.dataset.character = state.character;
     document.title = `${currentName()} · Momo & Yuki 二次元桌宠`;
     if (dom.accessorySection) dom.accessorySection.hidden = rendererMode !== 'svg';
@@ -560,9 +637,9 @@
   function setCharacter(characterId) {
     if (!NAMES[characterId] || state.character === characterId) return;
     state = Save.mergeState(state, { character: characterId });
-    updateCharacterState({ announce: true });
     renderUI();
-    persistSoon();
+    persistSoon({ character: characterId });
+    updateCharacterState({ announce: true }).then(() => renderUI());
   }
 
   function setAccessory(accessory) {
@@ -828,12 +905,8 @@
   // ---------------------------------------------------------------------------
 
   function setupHoverDetection() {
-    dom.stage.addEventListener('pointermove', (event) => {
-      lastHoverPoint = { x: event.clientX, y: event.clientY };
-      processHoverPoint(event.clientX, event.clientY);
-    }, { passive: true });
-
     document.addEventListener('pointermove', (event) => {
+      if (!windowVisible) return;
       lastHoverPoint = { x: event.clientX, y: event.clientY };
       processHoverPoint(event.clientX, event.clientY);
     }, { passive: true });
@@ -843,10 +916,8 @@
     }, { passive: true });
 
     if (api) {
-      // The main process broadcasts the real screen cursor at ~30 Hz. Re-check
-      // hover even when the cursor is stationary so drag/toss/panel transitions
-      // never leave the transparent window in the wrong click-through mode.
       hoverSyncTimer = setInterval(() => {
+        if (!windowVisible || state.clickThrough) return;
         if (!engine || !engine.screenInfo || !engine.screenInfo.bounds) return;
         const bounds = engine.screenInfo.bounds;
         const cursor = engine.screenInfo.cursor;
@@ -855,6 +926,9 @@
         const y = cursor.y - bounds.y;
         if (x < 0 || y < 0 || x > bounds.width || y > bounds.height) {
           applyHoverState(false);
+          if (!activePanel && performance.now() >= pillGraceUntil) {
+            document.body.classList.remove('pet-hover');
+          }
           return;
         }
         processHoverPoint(x, y);
@@ -863,9 +937,7 @@
 
     document.addEventListener('mouseleave', () => {
       applyHoverState(false);
-      setTimeout(() => {
-        if (!bodyHoverActive()) document.body.classList.remove('pet-hover');
-      }, 350);
+      schedulePillHide(350);
     });
 
     dom.actionPill.addEventListener('pointerenter', () => {
@@ -874,7 +946,7 @@
       document.body.classList.add('pet-hover');
     });
     dom.actionPill.addEventListener('pointerleave', () => {
-      schedulePillHide();
+      schedulePillHide(450);
     });
 
     dom.characterWrap.addEventListener('contextmenu', (event) => {
@@ -888,17 +960,27 @@
     });
   }
 
-  function bodyHoverActive() {
-    return document.body.classList.contains('pet-hover');
+  function pointerOverPetOrPill() {
+    const overPill = Boolean(dom.actionPill && dom.actionPill.matches(':hover'));
+    const hit = interactiveAt(lastHoverPoint.x, lastHoverPoint.y);
+    const overPet = Boolean(hit && dom.characterWrap.contains(hit));
+    return overPill || overPet;
   }
 
-  function schedulePillHide() {
+  function schedulePillHide(delayMs) {
     clearTimeout(pillHideTimer);
+    const wait = Math.max(120, Number(delayMs) || 650);
     pillHideTimer = setTimeout(() => {
-      if (!bodyHoverActive() && !dom.actionPill.matches(':hover')) {
+      pillHideTimer = null;
+      if (activePanel) return;
+      if (performance.now() < pillGraceUntil) {
+        schedulePillHide(pillGraceUntil - performance.now() + 60);
+        return;
+      }
+      if (!pointerOverPetOrPill()) {
         document.body.classList.remove('pet-hover');
       }
-    }, 900);
+    }, wait);
   }
 
   function interactiveAt(x, y) {
@@ -1288,8 +1370,26 @@
           if (state.character !== command.character) {
             state = Save.mergeState(state, { character: command.character });
           }
-          updateCharacterState({ announce: true });
-          renderUI();
+          updateCharacterState({ announce: true }).then(() => renderUI());
+        }
+      });
+    }
+    if (api.onVisibilityChange) {
+      api.onVisibilityChange((payload) => {
+        const visible = !payload || payload.visible !== false;
+        windowVisible = visible;
+        applyRendererVisibility(rendererMode);
+        if (engine && typeof engine.setPausedByVisibility === 'function') {
+          engine.setPausedByVisibility(!visible);
+        }
+        if (!visible) {
+          document.body.classList.remove('pet-hover');
+          hoverSent = false;
+        } else {
+          if (live2dCharacter && typeof live2dCharacter.resize === 'function') {
+            live2dCharacter.resize(true);
+          }
+          renderPomodoro();
         }
       });
     }

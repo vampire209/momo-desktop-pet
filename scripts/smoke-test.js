@@ -231,7 +231,8 @@ test('BrowserWindow is transparent, frameless, topmost and skips the taskbar', (
   assert.match(mainSource, /frame:\s*false/);
   assert.match(mainSource, /skipTaskbar:\s*true/);
   assert.match(mainSource, /hasShadow:\s*false/);
-  assert.match(mainSource, /setAlwaysOnTop\(true,\s*'screen-saver'\)/);
+  assert.match(mainSource, /setAlwaysOnTop\(true,\s*topMostLevel\)/);
+  assert.match(mainSource, /topMostLevel\s*=\s*'screen-saver'/);
   assert.match(mainSource, /setIgnoreMouseEvents\(true,\s*\{\s*forward:\s*true\s*\}\)/);
 });
 
@@ -302,54 +303,78 @@ test('CSP allows local app:, WebAssembly, WebGL textures and fetches', () => {
   assert.match(indexSource, /connect-src 'self' app: data: blob:/);
 });
 
-test('app:// privileged scheme and protocol handler are registered', () => {
+test('app:// privileged scheme, runtime allowlist and protocol handler are enforced', () => {
   assert.match(mainSource, /registerSchemesAsPrivileged/);
   assert.match(mainSource, /scheme:\s*'app'/);
   assert.match(mainSource, /supportFetchAPI:\s*true/);
   assert.match(mainSource, /corsEnabled:\s*true/);
   assert.match(mainSource, /protocol\.handle\('app'/);
   assert.match(mainSource, /mainWindow\.loadURL\(APP_ORIGIN \+ '\/renderer\/index\.html'\)/);
-  assert.match(mainSource, /decodeURIComponent\(url\.pathname\)/);
-  assert.match(mainSource, /startsWith\(rootWithSeparator\)/);
+  assert.match(mainSource, /resolveAllowedRuntimeFile/);
+  assert.match(mainSource, /isTrustedSender/);
   for (const ext of ['.html', '.js', '.css', '.json', '.png', '.moc3', '.wasm']) {
     assert.ok(mainSource.includes(`'${ext}'`), `protocol MIME map is missing ${ext}`);
   }
+  const { resolveAllowedRuntimeFile } = require(path.join(ROOT, 'src/shared/runtime-paths.js'));
+  assert.ok(resolveAllowedRuntimeFile(ROOT, '/renderer/index.html'));
+  assert.ok(resolveAllowedRuntimeFile(ROOT, '/src/shared/save-state.js'));
+  assert.ok(resolveAllowedRuntimeFile(ROOT, '/assets/sprites/momo_chibi.png'));
+  assert.equal(resolveAllowedRuntimeFile(ROOT, '/package.json'), null, 'must reject package.json');
+  assert.equal(resolveAllowedRuntimeFile(ROOT, '/src/main.js'), null, 'must reject src/main.js');
+  assert.equal(resolveAllowedRuntimeFile(ROOT, '/scripts/smoke-test.js'), null, 'must reject scripts/');
+  assert.equal(resolveAllowedRuntimeFile(ROOT, '/.git/HEAD'), null, 'must reject .git/');
+  assert.equal(resolveAllowedRuntimeFile(ROOT, '/renderer/../../package.json'), null, 'must reject traversal');
 });
 
-test('Live2D assets, sprite artwork, models and preview server are present', () => {
+test('licensing, third-party notices, Momo 4-expression sprites and Live2D setup are present', () => {
   for (const file of [
-    'assets/live2d/vendor/live2dcubismcore.min.js',
+    'LICENSE',
+    'THIRD_PARTY_NOTICES.md',
+    'scripts/setup-live2d.js',
     'assets/live2d/vendor/pixi.min.js',
     'assets/live2d/vendor/cubism4.min.js',
-    'assets/live2d/Mao/Mao.model3.json',
-    'assets/live2d/Rice/Rice.model3.json',
     'assets/sprites/momo_chibi.png',
+    'assets/sprites/momo_happy.png',
+    'assets/sprites/momo_sleep.png',
+    'assets/sprites/momo_pout.png',
     'renderer/live2d-character.js',
     'renderer/sprite-character.js',
     'scripts/preview-server.js'
   ]) {
     assert.ok(fs.existsSync(path.join(ROOT, file)), `missing asset: ${file}`);
   }
-  const spriteSize = fs.statSync(path.join(ROOT, 'assets/sprites/momo_chibi.png')).size;
-  assert.ok(spriteSize > 100000, 'Momo sprite PNG looks empty');
+  for (const sprite of ['momo_chibi.png', 'momo_happy.png', 'momo_sleep.png', 'momo_pout.png']) {
+    const size = fs.statSync(path.join(ROOT, 'assets/sprites', sprite)).size;
+    assert.ok(size > 100000, `${sprite} looks empty`);
+  }
   assert.equal(packageSource.scripts.preview, 'node scripts/preview-server.js');
+  assert.equal(packageSource.scripts['setup:live2d'], 'node scripts/setup-live2d.js');
   assert.ok(live2dSource.includes('PIXI.live2d.Live2DModel'));
+  assert.ok(live2dSource.includes('autoUpdate: false'), 'Live2D models must be created with autoUpdate: false');
   assert.ok(live2dSource.includes('originalWidth'));
   assert.ok(live2dSource.includes('originalHeight'));
   assert.ok(live2dSource.includes('anchor.set(0.5, 0.96)'));
-  assert.ok(live2dSource.includes('model.focus'));
+  assert.ok(live2dSource.includes('activeModel.focus'));
   assert.ok(live2dSource.includes('TapBody'));
   assert.ok(live2dSource.includes('webglcontextlost'));
   assert.ok(live2dSource.includes('fallback'));
+  assert.match(live2dSource, /const RICE_OVERRIDES = \{\s*idle:\s*\{\},/, 'Rice idle must leave eye blink to Live2D native EyeBlink');
+  assert.ok(!live2dSource.includes('buildAccessoryOverlay'), 'dead SVG accessory overlay code should be removed');
   assert.ok(!indexSource.includes('live2d-accessories'), 'Live2D SVG accessory overlay must not be in the DOM');
   assert.ok(!indexSource.includes('live2d-expression-accents'), 'Live2D SVG sparkle accent overlay must not be in the DOM');
-  const mao = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets/live2d/Mao/Mao.model3.json'), 'utf8'));
-  const rice = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets/live2d/Rice/Rice.model3.json'), 'utf8'));
-  assert.equal(mao.FileReferences.Expressions.length, 8);
-  assert.ok(mao.FileReferences.Motions.Idle && mao.FileReferences.Motions.TapBody);
-  assert.ok(rice.FileReferences.Motions.Idle && rice.FileReferences.Motions.TapBody);
-  const coreSource = fs.readFileSync(path.join(ROOT, 'assets/live2d/vendor/live2dcubismcore.min.js'), 'utf8');
-  assert.ok(coreSource.includes('MocVersion_50'), 'bundled Cubism Core must support moc3 v5');
+
+  const hasLocalLive2d = fs.existsSync(path.join(ROOT, 'assets/live2d/vendor/live2dcubismcore.min.js')) &&
+    fs.existsSync(path.join(ROOT, 'assets/live2d/Rice/Rice.model3.json')) &&
+    fs.existsSync(path.join(ROOT, 'assets/live2d/Mao/Mao.model3.json'));
+  if (hasLocalLive2d) {
+    const mao = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets/live2d/Mao/Mao.model3.json'), 'utf8'));
+    const rice = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets/live2d/Rice/Rice.model3.json'), 'utf8'));
+    assert.equal(mao.FileReferences.Expressions.length, 8);
+    assert.ok(mao.FileReferences.Motions.Idle && mao.FileReferences.Motions.TapBody);
+    assert.ok(rice.FileReferences.Motions.Idle && rice.FileReferences.Motions.TapBody);
+    const coreSource = fs.readFileSync(path.join(ROOT, 'assets/live2d/vendor/live2dcubismcore.min.js'), 'utf8');
+    assert.ok(coreSource.includes('MocVersion_50'), 'bundled Cubism Core must support moc3 v5');
+  }
 });
 
 test('dress-up and browser preview expose all three selectable characters', () => {
@@ -376,13 +401,12 @@ test('one-click Windows launchers exist and run hidden', () => {
   assert.match(vbsSource, /shell\.Run\s+commandLine,\s*0,\s*False/i);
 });
 
-test('preview server serves the project root with Live2D MIME types', () => {
+test('preview server enforces runtime allowlist with Live2D MIME types', () => {
   const previewSource = fs.readFileSync(path.join(ROOT, 'scripts/preview-server.js'), 'utf8');
   assert.match(previewSource, /127\.0\.0\.1/);
   assert.match(previewSource, /\.moc3/);
   assert.match(previewSource, /\.wasm/);
-  assert.match(previewSource, /renderer\/index\.html/);
-  assert.match(previewSource, /path\.resolve\(ROOT/);
+  assert.match(previewSource, /resolveAllowedRuntimeFile/);
 });
 
 test('all three mini-games and the 260x200 catch canvas exist', () => {
@@ -399,9 +423,13 @@ test('save file lives at userData/momo-pet-save.json', () => {
   assert.ok(mainSource.includes("app.getPath('userData')"));
 });
 
-test('renderer owns hover IPC, drag/toss and the 7-expression UI', () => {
+test('renderer owns hover IPC, action-pill hide fix, drag/toss, RPS streak fix and 7-expression UI', () => {
   assert.match(appSource, /setHoverState/);
+  assert.ok(!appSource.includes('if (!bodyHoverActive()'), 'inverted pet-hover removal bug must stay fixed');
   assert.match(appSource, /startToss|pointerdown/);
+  assert.match(minigameSource, /hitStreakBonus\s*=\s*result === 'win'/, 'RPS streak bonus must only trigger on winning rounds');
+  assert.match(mainSource, /backupCorruptSave/, 'corrupted saves must be backed up before reset');
+  assert.match(mainSource, /Number\.isFinite\(numX\)/, 'zero coordinates must be preserved');
   assert.match(fs.readFileSync(path.join(ROOT, 'renderer/pet-engine.js'), 'utf8'), /stepBallistic/);
   for (const expression of ['idle', 'happy', 'blush', 'surprised', 'sleep', 'starry', 'pout']) {
     assert.ok(indexSource.includes(`value="${expression}"`), `preview is missing expression ${expression}`);
@@ -459,17 +487,21 @@ test('Electron binary is installed and src/main.js boots the renderer', () => {
   assert.equal(marker.trayIcon.height, 32);
 
   assert.ok(marker.renderer, 'renderer report was not sent');
-  assert.equal(marker.renderer.renderer, 'live2d', `Live2D primary renderer did not activate: ${JSON.stringify(marker.renderer)}`);
-  assert.equal(marker.renderer.currentCharacter, 'yuki', 'fresh state must default to Yuki');
+  const hasLocalLive2d = fs.existsSync(path.join(ROOT, 'assets/live2d/vendor/live2dcubismcore.min.js')) &&
+    fs.existsSync(path.join(ROOT, 'assets/live2d/Rice/Rice.model3.json'));
   assert.equal(marker.renderer.defaultCharacter, 'yuki');
   assert.deepEqual(marker.renderer.lineup, ['yuki', 'momo', 'mao']);
-  assert.equal(marker.renderer.live2dLoaded, true);
-  assert.equal(marker.renderer.spriteLoaded, true, `Momo sprite did not load: ${marker.renderer.spriteError}`);
-  assert.equal(marker.renderer.sprite.width, 620);
-  assert.equal(marker.renderer.sprite.height, 924);
-  assert.equal(marker.renderer.cubismCore, true);
-  assert.equal(marker.renderer.live2dApi, true);
-  assert.deepEqual(marker.renderer.models, { yuki: true, mao: true }, 'both Rice and Mao Live2D models must load');
+  if (hasLocalLive2d) {
+    assert.equal(marker.renderer.renderer, 'live2d', `Live2D primary renderer did not activate: ${JSON.stringify(marker.renderer)}`);
+    assert.equal(marker.renderer.currentCharacter, 'yuki', 'fresh state must default to Yuki');
+    assert.equal(marker.renderer.live2dLoaded, true);
+    assert.equal(marker.renderer.spriteLoaded, false, 'Momo sprite should load lazily only when selected');
+    assert.equal(marker.renderer.cubismCore, true);
+    assert.equal(marker.renderer.live2dApi, true);
+    assert.deepEqual(marker.renderer.models, { yuki: true, mao: false }, 'Live2D must lazily load only the active model on startup');
+  } else {
+    assert.ok(['sprite', 'svg'].includes(marker.renderer.renderer), `fallback renderer did not activate: ${JSON.stringify(marker.renderer)}`);
+  }
   const layout = marker.renderer.layout;
   assert.ok(layout && layout.pill && layout.character, 'renderer layout report is missing');
   assert.ok(layout.pill.height >= 36, `action pill is too short: ${layout.pill.height}`);

@@ -1,18 +1,20 @@
 @echo off
 setlocal
 set "ROOT=%~dp0"
-if not exist "%ROOT%node_modules\electron\dist\electron.exe" (
+set "ELECTRON_EXE=%ROOT%node_modules\electron\dist\electron.exe"
+set "VBS_LAUNCHER=%ROOT%静默启动桌宠.vbs"
+
+if not exist "%ELECTRON_EXE%" (
   echo [Momo and Yuki] Electron is not installed.
-  echo Please run: npm.cmd install --save-dev electron
+  echo Please run: npm.cmd ci
   pause
   exit /b 1
 )
-for %%F in ("%ROOT%*.vbs") do (
-  start "" wscript.exe "%%~fF"
-  goto :launched
+
+if exist "%VBS_LAUNCHER%" (
+  start "" wscript.exe "%VBS_LAUNCHER%"
+  exit /b 0
 )
-echo [Momo and Yuki] Silent launcher not found.
-pause
-exit /b 1
-:launched
+
+start "" "%ELECTRON_EXE%" "%ROOT%"
 exit /b 0

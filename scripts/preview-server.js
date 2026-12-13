@@ -9,6 +9,7 @@
 const http = require('node:http');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const { resolveAllowedRuntimeFile } = require('../src/shared/runtime-paths');
 
 const ROOT = path.resolve(__dirname, '..');
 const HOST = process.env.PREVIEW_HOST || '127.0.0.1';
@@ -36,18 +37,8 @@ const MIME = {
 };
 
 function safeFile(urlPath) {
-  let pathname;
-  try {
-    pathname = decodeURIComponent(urlPath.split('?')[0].split('#')[0]);
-  } catch (_error) {
-    return null;
-  }
-  if (!pathname || pathname === '/') pathname = '/renderer/index.html';
-  if (pathname.includes('\0')) return null;
-  const resolved = path.resolve(ROOT, pathname.replace(/^\/+/, ''));
-  const rootPrefix = ROOT.endsWith(path.sep) ? ROOT : ROOT + path.sep;
-  if (resolved !== ROOT && !resolved.startsWith(rootPrefix)) return null;
-  return resolved;
+  const cleanUrl = String(urlPath || '/').split('?')[0].split('#')[0];
+  return resolveAllowedRuntimeFile(ROOT, cleanUrl, { checkRealpath: true });
 }
 
 async function handler(request, response) {
