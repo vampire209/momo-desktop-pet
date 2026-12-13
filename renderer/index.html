@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; script-src 'self' app: 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' app: 'unsafe-inline'; img-src 'self' app: data: blob:; font-src 'self' app: data:; connect-src 'self' app: data: blob:; media-src 'none'; object-src 'none';" />
+  <title>Momo &amp; Yuki 二次元桌宠</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="character.css" />
+</head>
+<body>
+  <div id="preview-toolbar" class="preview-toolbar interactive" aria-label="浏览器预览工具栏">
+    <div class="preview-topline">
+      <span class="preview-dot"></span>
+      <strong>Momo &amp; Yuki</strong>
+      <span class="preview-badge">浏览器预览 · 离线</span>
+    </div>
+    <div class="preview-row">
+      <button type="button" class="preview-chip" data-preview-character="yuki">❄️ 雪乃</button>
+      <button type="button" class="preview-chip" data-preview-character="momo">🌸 桃桃</button>
+      <button type="button" class="preview-chip" data-preview-character="mao">✨ Mao</button>
+      <label class="preview-select">表情
+        <select id="preview-expression">
+          <option value="idle">idle · 安静</option>
+          <option value="happy">happy · 开心</option>
+          <option value="blush">blush · 害羞</option>
+          <option value="surprised">surprised · 惊讶</option>
+          <option value="sleep">sleep · 睡觉</option>
+          <option value="starry">starry · 星星眼</option>
+          <option value="pout">pout · 嘟嘴</option>
+        </select>
+      </label>
+    </div>
+    <div class="preview-row preview-row-small">
+      <button type="button" class="preview-chip" data-preview-game="rps">✊ 猜拳</button>
+      <button type="button" class="preview-chip" data-preview-game="catch">🍓 接草莓</button>
+      <button type="button" class="preview-chip" data-preview-game="bubble">🫧 戳泡泡</button>
+      <button type="button" class="preview-chip" data-preview-panel="pomodoro">⏱ 番茄钟</button>
+      <button type="button" class="preview-chip" data-preview-panel="dressup">👗 换装</button>
+    </div>
+  </div>
+
+  <div id="effects-layer" class="effects-layer" aria-hidden="true"></div>
+
+  <main id="app" class="app-shell">
+    <section id="pet-stage" class="pet-stage" aria-label="桌面宠物舞台">
+      <div id="speech-bubble" class="speech-bubble interactive" hidden>
+        <span id="speech-name" class="speech-name">桃桃</span>
+        <span id="speech-heart" class="speech-heart">♡</span>
+        <p id="speech-text" class="speech-text" aria-live="polite"></p>
+        <button id="speech-close" class="speech-close interactive" type="button" aria-label="关闭对话">×</button>
+      </div>
+
+      <div id="action-pill" class="action-pill interactive" aria-label="桌宠快捷操作">
+        <button type="button" class="pill-btn interactive" data-action="feed"><span>🍰</span><em>投喂</em></button>
+        <button type="button" class="pill-btn interactive" data-action="game"><span>🎮</span><em>游戏</em></button>
+        <button type="button" class="pill-btn interactive" data-action="pomodoro"><span>⏱</span><em>专注</em></button>
+        <button type="button" class="pill-btn interactive" data-action="dressup"><span>🎀</span><em>换装</em></button>
+      </div>
+
+      <div id="snack-tray" class="snack-tray floating-card interactive" hidden>
+        <div class="snack-head">
+          <span>今天想吃点什么？</span>
+          <button class="mini-close interactive" id="snack-close" type="button" aria-label="关闭投喂">×</button>
+        </div>
+        <div class="snack-list">
+          <button type="button" class="snack-item interactive" data-snack="cake"><span class="snack-emoji">🍰</span><strong>草莓蛋糕</strong><small>甜度 +100</small></button>
+          <button type="button" class="snack-item interactive" data-snack="boba"><span class="snack-emoji">🧋</span><strong>抹茶波波</strong><small>元气 +100</small></button>
+          <button type="button" class="snack-item interactive" data-snack="pudding"><span class="snack-emoji">🍮</span><strong>焦糖布丁</strong><small>幸福 +100</small></button>
+        </div>
+      </div>
+
+      <section id="minigame-card" class="floating-card mg-card interactive" hidden aria-label="小游戏"></section>
+
+      <section id="dressup-panel" class="floating-card dressup-panel interactive" hidden aria-label="换装与设置">
+        <div class="panel-head">
+          <div>
+            <span class="panel-kicker">DRESS UP</span>
+            <h2>换装小屋</h2>
+          </div>
+          <button class="panel-close interactive" id="dressup-close" type="button" aria-label="关闭换装">×</button>
+        </div>
+
+        <div class="affection-card">
+          <div class="affection-top">
+            <span class="affection-level" id="affection-level">羁绊 Lv.1</span>
+            <span class="affection-value" id="affection-value">0 / 100 XP</span>
+          </div>
+          <div class="affection-bar"><i id="affection-fill"></i></div>
+          <div class="affection-meta">
+            <span>心情 <b id="mood-value">72</b> / 100</span>
+            <span>最高分 <b id="high-score-value">0</b></span>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <span class="section-label">选择小可爱</span>
+          <div class="character-grid">
+            <button class="character-choice interactive" type="button" data-character="yuki">
+              <span class="choice-avatar yuki-avatar">雪</span>
+              <span class="choice-copy"><strong>白毛雪乃</strong><small>Live2D · Rice</small></span>
+            </button>
+            <button class="character-choice interactive" type="button" data-character="momo">
+              <span class="choice-avatar momo-avatar">桃</span>
+              <span class="choice-copy"><strong>粉毛桃桃</strong><small>Q版原画</small></span>
+            </button>
+            <button class="character-choice interactive" type="button" data-character="mao">
+              <span class="choice-avatar mao-avatar">M</span>
+              <span class="choice-copy"><strong>魔法少女 Mao</strong><small>Live2D · Mao</small></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="panel-section" id="accessory-section" hidden>
+          <span class="section-label">发饰与配件（仅在 SVG 降级模式显示）</span>
+          <div class="chip-grid">
+            <button class="option-chip interactive" type="button" data-accessory="catEars">🐱 猫耳发箍</button>
+            <button class="option-chip interactive" type="button" data-accessory="ribbon">🎀 莓果蝴蝶结</button>
+            <button class="option-chip interactive" type="button" data-accessory="starClip">⭐ 星星发夹</button>
+            <button class="option-chip interactive" type="button" data-accessory="headphones">🎧 音乐耳机</button>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <span class="section-label">桌面尺寸</span>
+          <div class="segmented">
+            <button class="seg-btn interactive" type="button" data-scale="small">小</button>
+            <button class="seg-btn interactive" type="button" data-scale="medium">中</button>
+            <button class="seg-btn interactive" type="button" data-scale="large">大</button>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <div class="toggle-row">
+            <span><b>声音</b><small>可爱的合成音效</small></span>
+            <label class="switch interactive"><input id="sound-toggle" type="checkbox" /><i></i></label>
+          </div>
+          <div class="toggle-row">
+            <span><b>鼠标穿透</b><small>开启后请从托盘关闭</small></span>
+            <label class="switch interactive"><input id="clickthrough-toggle" type="checkbox" /><i></i></label>
+          </div>
+        </div>
+
+        <div class="panel-actions">
+          <button class="soft-button interactive" id="dressup-play" type="button">陪她玩猜拳</button>
+          <button class="soft-button interactive" id="dressup-snap" type="button">回到屏幕中央</button>
+        </div>
+      </section>
+
+      <section id="pomodoro-panel" class="floating-card pomodoro-panel interactive" hidden aria-label="专注番茄钟">
+        <div class="panel-head">
+          <div>
+            <span class="panel-kicker">FOCUS TOGETHER</span>
+            <h2>专注番茄钟</h2>
+          </div>
+          <button class="panel-close interactive" id="pomodoro-close" type="button" aria-label="关闭番茄钟">×</button>
+        </div>
+        <div class="pomo-illustration" aria-hidden="true">🍓 <span id="pomo-mood">陪你专注中</span> 🌙</div>
+        <div class="pomo-time" id="pomodoro-time">25:00</div>
+        <div class="pomo-bar"><i id="pomodoro-progress"></i></div>
+        <p class="pomo-note" id="pomodoro-note">选一个时长，和她一起安静地努力吧。</p>
+        <div class="pomo-durations">
+          <button class="seg-btn interactive is-active" type="button" data-pomodoro="1500">25 分钟</button>
+          <button class="seg-btn interactive" type="button" data-pomodoro="300">5 分钟</button>
+          <button class="seg-btn interactive" type="button" data-pomodoro="60">1 分钟</button>
+        </div>
+        <div class="pomo-actions">
+          <button class="soft-button primary interactive" id="pomodoro-start" type="button">开始专注</button>
+          <button class="soft-button interactive" id="pomodoro-reset" type="button">重置</button>
+        </div>
+      </section>
+
+      <div id="character-wrap" class="character-host" data-renderer="live2d" aria-label="雪乃、桃桃和 Mao 的桌宠角色">
+        <div id="live2d-host" class="live2d-host">
+          <canvas id="live2d-canvas" class="live2d-canvas" width="400" height="480" aria-label="Live2D 角色画布"></canvas>
+          <div id="live2d-loading" class="live2d-loading">
+            <i class="live2d-loader" aria-hidden="true"></i>
+            <span>正在加载 Live2D 高精度角色…</span>
+          </div>
+        </div>
+        <div id="sprite-host" class="sprite-host" hidden>
+          <img id="momo-sprite" class="momo-sprite" alt="粉毛桃桃 Q 版原画" draggable="false" />
+        </div>
+        <div id="svg-host" class="chibi-host svg-host" hidden></div>
+        <div class="character-hit-layer">
+          <div class="character-hit head-zone interactive" data-zone="head" aria-label="摸摸头"></div>
+          <div class="character-hit body-zone interactive" data-zone="body" aria-label="戳一戳"></div>
+        </div>
+      </div>
+
+      <div id="toast" class="toast" hidden></div>
+    </section>
+  </main>
+
+  <script src="../assets/live2d/vendor/live2dcubismcore.min.js"></script>
+  <script src="../assets/live2d/vendor/pixi.min.js"></script>
+  <script src="live2d-bootstrap.js"></script>
+  <script src="../assets/live2d/vendor/cubism4.min.js"></script>
+  <script src="../src/shared/pet-math.js"></script>
+  <script src="../src/shared/save-state.js"></script>
+  <script src="../src/shared/game-helpers.js"></script>
+  <script src="live2d-character.js"></script>
+  <script src="sprite-character.js"></script>
+  <script src="character.js"></script>
+  <script src="sound.js"></script>
+  <script src="pet-engine.js"></script>
+  <script src="minigames.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

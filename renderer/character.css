@@ -1,0 +1,526 @@
+/* ========================================================================== */
+/*  Momo & Yuki — hand-authored chibi rig presentation                        */
+/* ========================================================================== */
+
+.chibi-host {
+  --pet-scale: 1;
+  width: 280px;
+  height: 320px;
+  transform: scale(var(--pet-scale));
+  transform-origin: 50% 100%;
+  transition: transform 360ms cubic-bezier(.2, 1.6, .4, 1);
+  will-change: transform;
+}
+
+.chibi-svg {
+  display: block;
+  width: 280px;
+  height: 320px;
+  overflow: visible;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transform-origin: 50% 100%;
+  filter: drop-shadow(0 10px 13px rgba(82, 35, 64, .14));
+  transition: transform 180ms cubic-bezier(.2, 1.3, .4, 1);
+}
+
+.chibi-svg.facing-left {
+  transform: scaleX(-1);
+}
+
+.chibi-svg .character-stage {
+  transform-box: view-box;
+  transform-origin: 140px 307px;
+  will-change: transform;
+}
+
+.chibi-svg #torso-breathe {
+  transform-box: view-box;
+  transform-origin: 140px 246px;
+}
+
+.chibi-svg .ground-shadow,
+.chibi-svg .ground-shadow-soft {
+  transform-box: view-box;
+  transform-origin: 140px 307px;
+}
+
+/* Hit areas stay fully transparent but catch pointer input. */
+.chibi-svg .hit-area {
+  pointer-events: all;
+  fill: transparent;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chibi-svg .head-zone {
+  cursor: grab;
+}
+
+.chibi-svg .head-zone:active {
+  cursor: grabbing;
+}
+
+.chibi-svg .body-zone {
+  cursor: pointer;
+}
+
+.chibi-svg .character-stage,
+.chibi-svg .hair-tail,
+.chibi-svg .head-pivot,
+.chibi-svg .arm-pivot,
+.chibi-svg .leg-pivot,
+.chibi-svg .ahoge,
+.chibi-svg .cat-ear,
+.chibi-svg .eye-blink,
+.chibi-svg .eye-look {
+  will-change: transform;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Expressions                                                               */
+/* -------------------------------------------------------------------------- */
+
+.chibi-svg .eye-happy,
+.chibi-svg .eye-starry,
+.chibi-svg .eye-closed-lash,
+.chibi-svg .sweat-drop,
+.chibi-svg .zzz,
+.chibi-svg .cheek-puffs,
+.chibi-svg .pout-brows {
+  display: none;
+}
+
+.chibi-svg .mouth {
+  display: none;
+}
+
+.chibi-svg.expr-idle .mouth-idle,
+.chibi-svg.expr-blush .mouth-blush,
+.chibi-svg.expr-happy .mouth-happy,
+.chibi-svg.expr-surprised .mouth-surprised,
+.chibi-svg.expr-sleep .mouth-sleep,
+.chibi-svg.expr-starry .mouth-starry,
+.chibi-svg.expr-pout .mouth-pout {
+  display: block;
+}
+
+.chibi-svg.expr-happy .eye-open,
+.chibi-svg.expr-sleep .eye-open,
+.chibi-svg.expr-starry .eye-open {
+  display: none;
+}
+
+.chibi-svg.expr-happy .eye-happy,
+.chibi-svg.expr-starry .eye-starry {
+  display: block;
+}
+
+.chibi-svg.expr-sleep .eye-closed-lash {
+  display: block;
+}
+
+.chibi-svg.expr-surprised .sweat-drop {
+  display: block;
+  animation: sweatDrip 1.8s ease-in-out infinite;
+}
+
+.chibi-svg.expr-sleep .zzz {
+  display: block;
+}
+
+.chibi-svg.expr-sleep .eye-shut-line {
+  display: none;
+}
+
+.chibi-svg.expr-pout .cheek-puffs,
+.chibi-svg.expr-pout .pout-brows {
+  display: block;
+}
+
+.chibi-svg.expr-pout .pout-brows {
+  animation: poutBrow 2.4s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 80%;
+}
+
+.chibi-svg .eye-shut-line {
+  opacity: 0;
+  transition: opacity 60ms linear;
+}
+
+.chibi-svg.expr-blush .blush-group ellipse,
+.chibi-svg.expr-pout .blush-group ellipse {
+  opacity: 1;
+}
+
+.chibi-svg.expr-blush .blush-lines,
+.chibi-svg.expr-pout .blush-lines {
+  opacity: .92;
+  stroke-width: 1.55px;
+}
+
+.chibi-svg.expr-happy .blush-lines {
+  opacity: .72;
+}
+
+.chibi-svg.expr-blush .eye-open {
+  transform-box: fill-box;
+  transform-origin: 50% 72%;
+  transform: scaleY(.8);
+}
+
+.chibi-svg.expr-pout .eye-open {
+  transform-box: fill-box;
+  transform-origin: 50% 68%;
+  transform: scaleY(.66);
+}
+
+.chibi-svg.expr-pout .eye-look {
+  opacity: .92;
+}
+
+.chibi-svg.expr-surprised .eye-open {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  transform: scale(1.07);
+}
+
+.chibi-svg .brow-path {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  transition: transform 160ms ease, opacity 160ms ease;
+}
+
+.chibi-svg.expr-happy .brow-path {
+  opacity: .4;
+  transform: translateY(-2px) scaleX(.92);
+}
+
+.chibi-svg.expr-blush .brow-path {
+  opacity: .55;
+  transform: translateY(1px);
+}
+
+.chibi-svg.expr-surprised .brow-path {
+  opacity: .8;
+  transform: translateY(-3px) scaleX(1.04);
+}
+
+.chibi-svg.expr-pout .brow-left {
+  transform: rotate(13deg) translateY(1.5px);
+}
+
+.chibi-svg.expr-pout .brow-right {
+  transform: rotate(-13deg) translateY(1.5px);
+}
+
+.chibi-svg.expr-pout .cheek-puffs {
+  animation: puffCheek 2.2s ease-in-out infinite;
+  transform-origin: 140px 146px;
+}
+
+.chibi-svg.expr-blush .eye-sparkles ellipse {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  animation: shySparkle 1.6s ease-in-out infinite;
+}
+
+.chibi-svg.expr-starry .star-eye {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  animation: starTwinkle 1.5s ease-in-out infinite;
+}
+
+.chibi-svg.expr-happy .eye-happy {
+  animation: happyEyeBounce 1.3s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+
+.chibi-svg.expr-sleep .mouth-sleep {
+  opacity: .85;
+}
+
+.chibi-svg.expr-sleep .ground-shadow {
+  opacity: .17;
+}
+
+/* Blinking is applied as an SVG transform by character.js, so it always keeps
+   the local eye origin and never fights the expression transforms above. */
+
+/* -------------------------------------------------------------------------- */
+/*  Hair & face micro-motion                                                  */
+/* -------------------------------------------------------------------------- */
+
+.chibi-svg .hair-gloss-zig {
+  animation: hairGlossBreath 5.2s ease-in-out infinite;
+}
+
+.chibi-svg .hair-gloss-zig-2 {
+  animation: hairGlossBreath 5.2s ease-in-out .6s infinite;
+}
+
+.chibi-svg .eye-sparkles {
+  animation: eyeTwinkle 4.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+
+.chibi-svg .iris-crescent {
+  animation: irisGlowPulse 3.4s ease-in-out infinite;
+}
+
+.chibi-svg .strawberry-pin {
+  animation: pinSway 4.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 30% 80%;
+}
+
+.chibi-svg .cat-ear-left {
+  animation: earIdleLeft 6.5s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 35% 90%;
+}
+
+.chibi-svg .cat-ear-right {
+  animation: earIdleRight 7.2s ease-in-out .4s infinite;
+  transform-box: fill-box;
+  transform-origin: 65% 90%;
+}
+
+.chibi-svg .zzz .z-one {
+  animation: zFloat 3.2s ease-in-out infinite;
+}
+
+.chibi-svg .zzz .z-two {
+  animation: zFloat 3.2s ease-in-out .65s infinite;
+}
+
+.chibi-svg .zzz .z-three {
+  animation: zFloat 3.2s ease-in-out 1.3s infinite;
+}
+
+.chibi-svg .vibe-notes {
+  display: none;
+}
+
+.chibi-svg.vibe .vibe-notes {
+  display: block;
+}
+
+.chibi-svg .vibe-notes text {
+  animation: noteFloat 2.8s ease-in-out infinite;
+}
+
+.chibi-svg .vibe-notes text:nth-child(2) {
+  animation-delay: .7s;
+}
+
+.chibi-svg .vibe-notes text:nth-child(3) {
+  animation-delay: 1.4s;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Accessories                                                               */
+/* -------------------------------------------------------------------------- */
+
+.chibi-svg .accessory {
+  display: none;
+}
+
+.chibi-svg.acc-catEars .accessory-cat-ears {
+  display: block;
+}
+
+.chibi-svg.acc-ribbon .accessory-ribbon {
+  display: block;
+}
+
+.chibi-svg.acc-starClip .accessory-star-clip {
+  display: block;
+}
+
+.chibi-svg.acc-headphones .accessory-headphones {
+  display: block;
+}
+
+.chibi-svg.vibe .accessory-headphones {
+  display: block;
+}
+
+.chibi-svg.acc-headphones .cat-ear,
+.chibi-svg.vibe .cat-ear {
+  animation: none;
+}
+
+.chibi-svg .accessory-ribbon {
+  animation: ribbonBreathe 4.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 30% 80%;
+}
+
+.chibi-svg .accessory-star-clip {
+  animation: clipSparkle 3.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.chibi-svg .phone-band-shine {
+  animation: phoneShine 4.4s ease-in-out infinite;
+}
+
+.chibi-svg .silver-star {
+  animation: silverTwinkle 4s ease-in-out infinite;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Pose flourishes                                                           */
+/* -------------------------------------------------------------------------- */
+
+.chibi-svg.pose-sit .legs-layer {
+  filter: saturate(.96);
+}
+
+.chibi-svg.pose-drag .ground-shadow,
+.chibi-svg.pose-drag .ground-shadow-soft {
+  opacity: .08;
+}
+
+.chibi-svg.pose-land .ground-shadow {
+  animation: landingShadow 380ms ease-out;
+}
+
+.chibi-svg.theme-yuki .ground-shadow {
+  fill: #1b2540;
+}
+
+.chibi-svg.theme-momo .ground-shadow {
+  fill: #3b192c;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Keyframes                                                                 */
+/* -------------------------------------------------------------------------- */
+
+@keyframes hairGlossBreath {
+  0%, 100% { opacity: .52; }
+  50% { opacity: .77; }
+}
+
+@keyframes eyeTwinkle {
+  0%, 100% { opacity: .9; }
+  45% { opacity: 1; }
+  70% { opacity: .74; }
+}
+
+@keyframes irisGlowPulse {
+  0%, 100% { opacity: .45; }
+  50% { opacity: .78; }
+}
+
+@keyframes pinSway {
+  0%, 100% { rotate: -2deg; }
+  50% { rotate: 3deg; }
+}
+
+@keyframes earIdleLeft {
+  0%, 84%, 100% { rotate: 0deg; }
+  88% { rotate: -5deg; }
+  92% { rotate: 2deg; }
+  96% { rotate: -2deg; }
+}
+
+@keyframes earIdleRight {
+  0%, 82%, 100% { rotate: 0deg; }
+  87% { rotate: 4deg; }
+  91% { rotate: -2deg; }
+  95% { rotate: 1.5deg; }
+}
+
+@keyframes ribbonBreathe {
+  0%, 100% { rotate: -1.5deg; }
+  50% { rotate: 2deg; }
+}
+
+@keyframes clipSparkle {
+  0%, 100% { opacity: .9; filter: brightness(1); }
+  48% { opacity: 1; filter: brightness(1.22); }
+}
+
+@keyframes silverTwinkle {
+  0%, 100% { opacity: .68; }
+  50% { opacity: 1; }
+}
+
+@keyframes phoneShine {
+  0%, 100% { opacity: .5; }
+  50% { opacity: .85; }
+}
+
+@keyframes sweatDrip {
+  0%, 100% { translate: 0 -1px; opacity: .78; }
+  50% { translate: 1px 2px; opacity: 1; }
+}
+
+@keyframes shySparkle {
+  0%, 100% { scale: 1; opacity: .85; }
+  50% { scale: 1.12; opacity: 1; }
+}
+
+@keyframes starTwinkle {
+  0%, 100% { scale: .94; opacity: .88; }
+  50% { scale: 1.06; opacity: 1; }
+}
+
+@keyframes happyEyeBounce {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -1.4px; }
+}
+
+@keyframes puffCheek {
+  0%, 100% { scale: 1; }
+  50% { scale: 1.025; }
+}
+
+@keyframes poutBrow {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 1px; }
+}
+
+@keyframes zFloat {
+  0% { translate: 0 4px; opacity: 0; }
+  22% { opacity: .9; }
+  70% { opacity: .7; }
+  100% { translate: 9px -15px; opacity: 0; }
+}
+
+@keyframes noteFloat {
+  0% { translate: 0 4px; opacity: 0; }
+  25% { opacity: .9; }
+  100% { translate: 10px -18px; opacity: 0; }
+}
+
+@keyframes landingShadow {
+  0% { transform: scale(1.22); opacity: .32; }
+  100% { transform: scale(1); opacity: .24; }
+}
+
+@keyframes sparkleSpin {
+  0%, 100% { rotate: 0deg; scale: 1; }
+  50% { rotate: 18deg; scale: 1.12; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chibi-svg .hair-gloss-zig,
+  .chibi-svg .hair-gloss-zig-2,
+  .chibi-svg .eye-sparkles,
+  .chibi-svg .cat-ear-left,
+  .chibi-svg .cat-ear-right,
+  .chibi-svg .strawberry-pin,
+  .chibi-svg .zzz .z,
+  .party-spark,
+  .floating-heart {
+    animation: none !important;
+  }
+}

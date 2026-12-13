@@ -1,0 +1,24 @@
+{
+  "name": "momo-desktop-pet",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Momo & Yuki 二次元桌宠 — a super-cute offline Japanese anime chibi desktop pet",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "preview": "node scripts/preview-server.js",
+    "test:smoke": "node scripts/smoke-test.js"
+  },
+  "keywords": [
+    "electron",
+    "desktop-pet",
+    "anime",
+    "chibi",
+    "offline"
+  ],
+  "author": "Momo & Yuki",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.1.0"
+  }
+}
